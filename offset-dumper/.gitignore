@@ -1,0 +1,20 @@
+# build artifacts
+bin/
+build_log.txt
+*.obj
+
+# generated dumps and caches
+out/
+out-live/
+test_out/
+test_full/
+*.log
+
+# scratch/debug output
+patch_debug.txt
+offset_debug.txt
+offset_run.log
+dump_only.log
+full_pipeline.log
+test_full_run.err
+test_full_run.log

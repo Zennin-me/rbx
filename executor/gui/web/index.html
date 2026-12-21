@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>bewst.me</title>
+<link rel="stylesheet" href="styles.css?v=17">
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true">
+  <symbol id="i-editor" viewBox="0 0 24 24"><path d="M8.5 6.5 3 12l5.5 5.5M15.5 6.5 21 12l-5.5 5.5M13.6 4.5l-3.2 15"/></symbol>
+  <symbol id="i-hub" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13.2 2.5 4.6 13.6h5.6L9.8 21.5l8.9-11.6h-5.7l.2-7.4z"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.4c0 4.5 3.1 7.9 7.5 9.6 4.4-1.7 7.5-5.1 7.5-9.6V6L12 3z"/><path d="m8.8 12 2.2 2.2 4.3-4.4"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7.2 9.2 3 2.9-3 2.9M13.2 15h3.6"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9M17.5 7H20M4 17h2.5M11 17h9"/><circle cx="15" cy="7" r="2.5"/><circle cx="8.5" cy="17" r="2.5"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.6" cy="9.4" r="1.5"/><path d="m20.5 15-4.4-4.4L5.8 20"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10.2 13.3a4.7 4.7 0 0 0 6.9.4l2-2a4.7 4.7 0 0 0-6.6-6.6l-1.4 1.4"/><path d="M13.8 10.7a4.7 4.7 0 0 0-6.9-.4l-2 2a4.7 4.7 0 0 0 6.6 6.6l1.4-1.4"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7.5 4.8v14.4L19.5 12 7.5 4.8z"/></symbol>
+  <symbol id="i-save" viewBox="0 0 24 24"><path d="M12 3.5v11.5M7.2 10.4 12 15.2l4.8-4.8M4.5 19.5h15"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.2A2.2 2.2 0 0 1 5.2 5h3.6l2 2.2h8A2.2 2.2 0 0 1 21 9.4v7.4a2.2 2.2 0 0 1-2.2 2.2H5.2A2.2 2.2 0 0 1 3 16.8V7.2z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6.2 3h7.6l4 4v14H6.2V3z"/><path d="M13.8 3v4h4"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2.2"/><path d="M5.5 15V5.5A2 2 0 0 1 7.5 3.5h8"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9.2 7V4.2h5.6V7M6.4 7l.9 13h9.4l.9-13M10 11v5.5M14 11v5.5"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.8"/><path d="M20 4.5V11h-6.5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16.2 16.2 4.3 4.3"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.2 4.5 4.5L19 7"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 2.8 19.6h18.4L12 3z"/><path d="M12 9.2v4.7M12 16.8h.01"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6.2 6.2 17.8 17.8M17.8 6.2 6.2 17.8"/></symbol>
+  <symbol id="i-min" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="i-max" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2.2"/></symbol>
+  <symbol id="i-restore" viewBox="0 0 24 24"><rect x="4.5" y="8" width="11.5" height="11.5" rx="2"/><path d="M8.8 5h8.2A2.2 2.2 0 0 1 19.2 7.2v8.2"/></symbol>
+  <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="m12 3 1.9 5.3L19 10.2l-5.1 1.9L12 17.4l-1.9-5.3L5 10.2l5.1-1.9L12 3z"/><path d="m18.6 15.4.8 2.2 2.1.8-2.1.8-.8 2.2-.8-2.2-2.1-.8 2.1-.8.8-2.2z"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6"/><path d="M3.4 12h17.2M12 3.4c2.7 2.5 4 5.6 4 8.6s-1.3 6.1-4 8.6c-2.7-2.5-4-5.6-4-8.6s1.3-6.1 4-8.6z"/></symbol>
+  <symbol id="i-sync" viewBox="0 0 24 24"><path d="M4 8.5h14.5M14.5 4.5l4 4-4 4M20 15.5H5.5M9.5 11.5l-4 4 4 4"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+</svg>
+
+<div class="app" id="app">
+  <div id="bg-root" aria-hidden="true">
+    <div id="bg-image"></div>
+    <div id="bg-overlay"></div>
+    <div id="bg-vignette"></div>
+  </div>
+
+  <header class="topbar" id="topbar">
+    <div class="brand" title="Drag to move">
+      <svg class="brand-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.2 5.2v13.6h4.3a4.1 4.1 0 0 0 0-8.2H8.2"/><circle cx="18.1" cy="16.1" r="1.45"/></svg>
+      <div class="brand-name">bewst<span>.me</span></div>
+    </div>
+    <nav class="nav-tabs" id="nav" aria-label="Primary">
+      <span class="nav-indicator" id="navIndicator" aria-hidden="true"></span>
+      <button class="nav-item active" data-page="editor">Editor</button>
+      <button class="nav-item" data-page="hub">Hub</button>
+      <button class="nav-item" id="navViolations" data-page="violations" hidden>Violations</button>
+      <button class="nav-item" data-page="logs">Logs</button>
+    </nav>
+    <div class="top-actions">
+      <button class="status-pill" id="statusPill" title="Refresh attach status"><span class="status-dot" id="statusDot"></span><span id="statusText">Not connected</span></button>
+      <button class="icon-btn" id="quickBgBtn" title="Change background image or GIF"><svg class="ic"><use href="#i-image"/></svg></button>
+      <button class="icon-btn" id="settingsBtn" data-page="settings" title="Settings"><svg class="ic"><use href="#i-settings"/></svg></button>
+      <div class="win-sep"></div>
+      <div class="win-controls">
+        <button class="win-btn" id="winMinBtn" title="Minimize"><svg class="ic"><use href="#i-min"/></svg></button>
+        <button class="win-btn" id="winMaxBtn" title="Maximize"><svg class="ic"><use id="winMaxIcon" href="#i-max"/></svg></button>
+        <button class="win-btn close" id="winCloseBtn" title="Close"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+    </div>
+  </header>
+  <div id="topProgress"></div>
+
+  <main id="pages">
+    <!-- ============================ Script Editor ============================ -->
+    <section class="page active" id="page-editor" data-page="editor">
+      <div class="page-head">
+        <div>
+          <h1>Script Editor</h1>
+          <p class="sub">Edit and run Luau · Workspace and AutoExec files</p>
+        </div>
+        <div class="head-actions">
+          <div class="search-box"><svg class="ic"><use href="#i-search"/></svg><input id="fileSearch" placeholder="Filter files..." autocomplete="off" spellcheck="false"></div>
+          <button class="btn outline sm" id="openFolderBtn" title="Open workspace folder"><svg class="ic"><use href="#i-folder"/></svg>Workspace</button>
+        </div>
+      </div>
+      <div class="editor-layout">
+        <aside class="files-panel">
+          <div class="panel-head">
+            <span class="panel-title">Files</span>
+            <div class="panel-tools">
+              <button class="icon-btn xs" id="refreshFilesBtn" title="Refresh workspace and autoexec files"><svg class="ic"><use href="#i-refresh"/></svg></button>
+            </div>
+          </div>
+          <div class="files-scroll" id="filesList"></div>
+        </aside>
+        <div class="editor-main">
+          <div class="tab-row">
+            <div class="tab-strip" id="tabStrip"></div>
+            <button class="icon-btn sm" id="newTabBtn" title="New script tab (Ctrl+T)"><svg class="ic"><use href="#i-plus"/></svg></button>
+            <div class="tab-spacer"></div>
+            <span class="file-path-hint" id="editorPathHint">unsaved</span>
+          </div>
+          <div class="tool-strip" id="editorToolbar">
+            <button class="btn primary sm" id="runBtn"><svg class="ic fill"><use href="#i-play"/></svg>Execute</button>
+            <button class="btn ghost sm" id="saveBtn"><svg class="ic"><use href="#i-save"/></svg>Save</button>
+            <button class="btn ghost sm" id="openBtn"><svg class="ic"><use href="#i-folder"/></svg>Open</button>
+            <button class="btn ghost sm" id="clearEditorBtn"><svg class="ic"><use href="#i-trash"/></svg>Clear</button>
+            <button class="btn ghost sm" id="copyBtn"><svg class="ic"><use href="#i-copy"/></svg>Copy</button>
+            <div class="tool-spacer"></div>
+            <button class="btn outline sm attach-btn" id="attachBtn" title="Attach to a running Roblox client, or launch the pinned build"><svg class="ic"><use href="#i-link"/></svg><span id="attachBtnText">Attach</span></button>
+          </div>
+          <div class="work-split glass">
+            <div class="code-card">
+              <div class="code-shell" id="mainEditorShell">
+                <div class="gutter" id="mainGutter">1</div>
+                <div class="code-zone">
+                  <pre class="code-highlight" id="mainHighlight" aria-hidden="true"><code></code></pre>
+                  <textarea class="code-input" id="mainCode" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"></textarea>
+                </div>
+              </div>
+            </div>
+            <div class="term-card">
+              <div class="term-head">
+                <div class="term-title"><span class="prompt-glyph">&gt;_</span> Terminal</div>
+                <div class="term-meta"><span class="term-status" id="termStatus">Not connected</span><button class="btn ghost xs" id="clearOutputBtn"><svg class="ic"><use href="#i-trash"/></svg>Clear</button></div>
+              </div>
+              <div class="term-body" id="termBody"></div>
+            </div>
+          </div>
+          <div class="editor-statusbar">
+            <span class="hints">F5 Execute · Ctrl+S Save · Ctrl+T New Tab · Ctrl+W Close Tab</span>
+            <span id="editorStatus">Ln 1, Col 1 · Spaces: 4 · UTF-8 · Luau</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================ Script Hub ============================ -->
+    <section class="page" id="page-hub" data-page="hub">
+      <div class="page-head">
+        <div>
+          <h1>Script Hub</h1>
+          <p class="sub">Bundled suites and launch places</p>
+        </div>
+        <div class="head-actions">
+          <button class="btn outline sm" data-launch-place="79035306837882" data-launch-label="Myriad test place"><svg class="ic"><use href="#i-play"/></svg>Myriad Place</button>
+          <button class="btn outline sm" data-launch-place="4483381587" data-launch-label="UNC/sUNC baseplate"><svg class="ic"><use href="#i-globe"/></svg>Baseplate</button>
+        </div>
+      </div>
+      <div class="page-scroll">
+        <div class="glass hub-section">
+          <div class="section-head">
+            <h2 class="section-title">Test suites</h2>
+            <span class="section-status" id="hubStatus">Pick Run or Launch — Roblox attaches automatically.</span>
+          </div>
+          <div class="suite-list">
+            <div class="suite-row" style="--suite-rgb: 132, 214, 172">
+              <span class="suite-dot" aria-hidden="true"></span>
+              <div class="row-main">
+                <div class="row-title-line"><h3 class="row-title">Smoke Test</h3><span class="tag">4 checks</span></div>
+                <p class="row-desc">Sanity check for executor globals, game access, Instance creation and camera attachment.</p>
+              </div>
+              <div class="row-actions">
+                <button class="btn ghost xs" data-hub-load="smoke"><svg class="ic"><use href="#i-file"/></svg>Load</button>
+                <button class="btn outline xs" data-hub-run="smoke" data-hub-title="Smoke Test"><svg class="ic fill"><use href="#i-play"/></svg>Run</button>
+              </div>
+            </div>
+            <div class="suite-row" style="--suite-rgb: 152, 190, 255">
+              <span class="suite-dot" aria-hidden="true"></span>
+              <div class="row-main">
+                <div class="row-title-line"><h3 class="row-title">UNC Environment Check</h3><span class="tag">83 checks</span></div>
+                <p class="row-desc">Canonical UNC environment check. Output appears in the Roblox console (F9).</p>
+              </div>
+              <div class="row-actions">
+                <button class="btn ghost xs" data-hub-load="unc"><svg class="ic"><use href="#i-file"/></svg>Load</button>
+                <button class="btn outline xs" data-hub-run="unc" data-hub-title="UNC Environment Check"><svg class="ic fill"><use href="#i-play"/></svg>Run</button>
+              </div>
+            </div>
+            <div class="suite-row" style="--suite-rgb: 230, 194, 130">
+              <span class="suite-dot" aria-hidden="true"></span>
+              <div class="row-main">
+                <div class="row-title-line"><h3 class="row-title">sUNC Test</h3><span class="tag">84 checks</span></div>
+                <p class="row-desc">Canonical sUNC test suite. Output appears in the Roblox console (F9).</p>
+              </div>
+              <div class="row-actions">
+                <button class="btn ghost xs" data-hub-load="sunc"><svg class="ic"><use href="#i-file"/></svg>Load</button>
+                <button class="btn outline xs" data-hub-run="sunc" data-hub-title="sUNC Test"><svg class="ic fill"><use href="#i-play"/></svg>Run</button>
+              </div>
+            </div>
+            <div class="suite-row" style="--suite-rgb: 236, 168, 170">
+              <span class="suite-dot" aria-hidden="true"></span>
+              <div class="row-main">
+                <div class="row-title-line"><h3 class="row-title">Myriad Standards &amp; Vulnerabilities</h3><span class="tag">Suite</span></div>
+                <p class="row-desc">Myriad 2.4.0 Standards and Vulnerabilities suite bundled for the pinned target.</p>
+              </div>
+              <div class="row-actions">
+                <button class="btn ghost xs" data-hub-load="myriad"><svg class="ic"><use href="#i-file"/></svg>Load</button>
+                <button class="btn outline xs" data-hub-run="myriad" data-hub-title="Myriad Standards &amp; Vulnerabilities"><svg class="ic fill"><use href="#i-play"/></svg>Run</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="glass hub-section">
+          <div class="section-head"><h2 class="section-title">Places and folders</h2></div>
+          <div class="place-list">
+            <div class="place-row">
+              <div class="row-main">
+                <h3 class="row-title">Myriad Test Place</h3>
+                <p class="row-desc">Test place for Standards and Vulnerabilities. Launches and attaches automatically.</p>
+              </div>
+              <div class="row-actions">
+                <button class="btn outline xs" data-launch-place="79035306837882" data-launch-label="Myriad test place"><svg class="ic fill"><use href="#i-play"/></svg>Launch</button>
+              </div>
+            </div>
+            <div class="place-row">
+              <div class="row-main">
+                <h3 class="row-title">UNC / sUNC Baseplate</h3>
+                <p class="row-desc">Recommended baseplate for the UNC and sUNC suites (place 4483381587).</p>
+              </div>
+              <div class="row-actions">
+                <button class="btn outline xs" data-launch-place="4483381587" data-launch-label="UNC/sUNC baseplate"><svg class="ic fill"><use href="#i-play"/></svg>Launch</button>
+              </div>
+            </div>
+            <div class="place-row">
+              <div class="row-main">
+                <h3 class="row-title">Workspace Folder</h3>
+                <p class="row-desc">Open the workspace used by readfile, writefile, listfiles and bundled tests.</p>
+              </div>
+              <div class="row-actions">
+                <button class="btn ghost xs" data-open-folder="workspace"><svg class="ic"><use href="#i-folder"/></svg>Open folder</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================ Violations ============================ -->
+    <section class="page" id="page-violations" data-page="violations">
+      <div class="page-head">
+        <div>
+          <h1>Violations</h1>
+          <p class="sub">Integrity checks for the attached Roblox process</p>
+        </div>
+      </div>
+      <div class="tool-strip viol-toolbar">
+        <button class="btn primary sm" id="checkBtn"><svg class="ic"><use href="#i-shield"/></svg>Run Check</button>
+        <button class="btn ghost sm" id="selftestBtn"><svg class="ic"><use href="#i-alert"/></svg>Simulate Self-Test</button>
+        <div class="toolbar-sep"></div>
+        <label class="toggle-row"><span>Auto-watch</span><input type="checkbox" id="watchToggle"><span class="switch-ui"></span></label>
+        <div class="tool-spacer"></div>
+        <span class="viol-status" id="violationStatus">No check run yet</span>
+      </div>
+      <div class="stats-panel glass">
+        <div class="stat-cell"><div class="stat-label">Verdict</div><div class="stat-value" id="statVerdict">—</div><div class="stat-sub" id="statVerdictSub">Run a check</div></div>
+        <div class="stat-cell"><div class="stat-label">Violations</div><div class="stat-value" id="statViolations">—</div><div class="stat-sub" id="statViolSub">0 warnings</div></div>
+        <div class="stat-cell"><div class="stat-label">Patch table</div><div class="stat-value" id="statPatches">—</div><div class="stat-sub" id="statPatchSub">.byfron pages</div></div>
+        <div class="stat-cell"><div class="stat-label">Target</div><div class="stat-value" id="statTarget">—</div><div class="stat-sub" id="statTargetSub">Roblox client</div></div>
+      </div>
+      <div class="viol-grid">
+        <div class="glass card findings-card">
+          <div class="card-head">
+            <div class="card-title" id="findingsTitle">Findings (0)</div>
+            <span class="card-sub" id="findingsHint">Select a finding to inspect</span>
+          </div>
+          <div class="findings-list" id="findingsList"><div class="empty-panel compact"><div class="empty-glyph"><svg class="ic"><use href="#i-shield"/></svg></div><div class="empty-title">No findings yet</div><div class="empty-desc">Run a check to list integrity and environment findings.</div></div></div>
+        </div>
+        <div class="viol-right">
+          <div class="glass card checks-card">
+            <div class="card-head"><div class="card-title">Check summary</div></div>
+            <div class="checks-body" id="checksSummary"><div class="empty-panel compact"><div class="empty-glyph"><svg class="ic"><use href="#i-terminal"/></svg></div><div class="empty-title">No check data</div><div class="empty-desc">Run a check to inspect .byfron memory, patch bytes, modules, threads, crash dumps and Player log detections.</div></div></div>
+          </div>
+          <div class="glass card detail-card">
+            <div class="card-head"><div class="card-title" id="detailTitle">Finding detail</div></div>
+            <div class="detail-body" id="findingDetail"><div class="empty-panel compact"><div class="empty-glyph"><svg class="ic"><use href="#i-file"/></svg></div><div class="empty-title">Nothing selected</div><div class="empty-desc">Run a check, then pick a finding to inspect its detail and evidence.</div></div></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================ Logs ============================ -->
+    <section class="page" id="page-logs" data-page="logs">
+      <div class="page-head">
+        <div>
+          <h1>Executor Log</h1>
+          <p class="sub mono" id="logPath">%LOCALAPPDATA%\bewst.me\logs\executor.log</p>
+        </div>
+        <div class="head-actions">
+          <div class="search-box"><svg class="ic"><use href="#i-search"/></svg><input id="logFilter" placeholder="Filter log..." autocomplete="off"></div>
+          <button class="btn ghost sm" id="logsRefreshBtn"><svg class="ic"><use href="#i-refresh"/></svg>Refresh</button>
+          <button class="btn outline sm" id="logsFolderBtn"><svg class="ic"><use href="#i-folder"/></svg>Open Folder</button>
+        </div>
+      </div>
+      <div class="glass log-card"><div class="log-body" id="logBody"></div></div>
+    </section>
+
+    <!-- ============================ Settings ============================ -->
+    <section class="page" id="page-settings" data-page="settings">
+      <div class="page-head">
+        <div>
+          <h1>Settings</h1>
+          <p class="sub">Background, accent, and Roblox builds</p>
+        </div>
+      </div>
+      <div class="settings-grid">
+        <div class="glass panel appearance-card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">Appearance</div>
+              <div class="card-sub">Window background and accent color</div>
+            </div>
+            <button class="btn ghost xs" id="openAssetsBtn" title="Open background folder"><svg class="ic"><use href="#i-folder"/></svg>Assets</button>
+          </div>
+          <div class="bg-preview" id="bgPreview"></div>
+          <div class="bg-actions">
+            <button class="btn primary sm" id="chooseBgBtn" title="PNG, JPG, WEBP, GIF, BMP, AVIF"><svg class="ic"><use href="#i-image"/></svg>Choose image or GIF</button>
+            <button class="btn ghost sm" id="clearBgBtn"><svg class="ic"><use href="#i-trash"/></svg>Clear</button>
+          </div>
+          <div class="sliders">
+            <label class="slider-row"><span>Dim</span><input type="range" id="dimSlider" min="0" max="90" step="1"><em id="dimValue">30%</em></label>
+            <label class="slider-row"><span>Blur</span><input type="range" id="blurSlider" min="0" max="32" step="1"><em id="blurValue">12px</em></label>
+          </div>
+          <div class="accent-row">
+            <span>Accent</span>
+            <div class="swatches" id="accentSwatches">
+              <button class="swatch active" data-accent="champagne" style="--sw:#e6d0a8" title="Champagne" aria-label="Champagne accent"></button>
+              <button class="swatch" data-accent="ice" style="--sw:#a9d8f5" title="Ice" aria-label="Ice accent"></button>
+              <button class="swatch" data-accent="lavender" style="--sw:#b9a8ff" title="Lavender" aria-label="Lavender accent"></button>
+              <button class="swatch" data-accent="lime" style="--sw:#c8eb87" title="Lime" aria-label="Lime accent"></button>
+              <button class="swatch" data-accent="rose" style="--sw:#f2a3b3" title="Rose" aria-label="Rose accent"></button>
+              <button class="swatch" data-accent="mono" style="--sw:#e9e5dc" title="Mono" aria-label="Mono accent"></button>
+            </div>
+          </div>
+          <div class="dev-row">
+            <div class="dev-info">
+              <span class="dev-title">Developer mode</span>
+              <span class="dev-sub">Show the Violations tab</span>
+            </div>
+            <label class="toggle-row"><input type="checkbox" id="devToggle" aria-label="Developer mode"><span class="switch-ui"></span></label>
+          </div>
+          <div class="path-line"><span>Data</span><code id="settingsDataPath">%LOCALAPPDATA%\bewst.me</code><button class="btn ghost xs" id="openDataFolderBtn"><svg class="ic"><use href="#i-folder"/></svg>Open</button></div>
+        </div>
+        <div class="glass panel builds-panel">
+          <div class="card-head">
+            <div>
+              <div class="card-title">Roblox builds</div>
+              <div class="card-sub" id="profileMeta">Client 0.751.0.7511594 · offset-dumper profile</div>
+            </div>
+            <button class="btn primary sm" id="launchPinnedBtn"><svg class="ic fill"><use href="#i-play"/></svg>Launch</button>
+          </div>
+          <div class="target-block">
+            <div class="target-title-row"><span class="target-name">Roblox</span><span class="badge green">Supported</span></div>
+            <div class="target-pinned" id="pinnedBadge">pinned version</div>
+          </div>
+          <div class="sub-head">
+            <span class="panel-title">Installed versions</span>
+            <button class="icon-btn xs" id="refreshVersionsBtn" title="Rescan installed Roblox versions"><svg class="ic"><use href="#i-refresh"/></svg></button>
+          </div>
+          <div class="installed-list" id="installedList"></div>
+          <div class="sub-head">
+            <span class="panel-title">Executor folders</span>
+          </div>
+          <div class="folder-rows">
+            <button class="folder-row" data-open-folder="workspace" type="button"><span class="folder-row-label">Workspace</span><code id="storageWorkspace">workspace</code><span class="folder-row-action">Open</span></button>
+            <button class="folder-row" data-open-folder="autoexec" type="button"><span class="folder-row-label">AutoExec</span><code id="storageAutoexec">autoexec</code><span class="folder-row-action">Open</span></button>
+            <button class="folder-row" data-open-folder="scripts" type="button"><span class="folder-row-label">Scripts</span><code id="storageScripts">scripts</code><span class="folder-row-action">Open</span></button>
+            <button class="folder-row" data-open-folder="logs" type="button"><span class="folder-row-label">Logs</span><code id="storageLogs">logs</code><span class="folder-row-action">Open</span></button>
+          </div>
+          <div class="profile-note" id="profileNote">Pinned profile loads after initialization.</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="modal-backdrop" id="modalBackdrop" hidden>
+    <div class="glass modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-head">
+        <div class="modal-icon"><svg class="ic"><use id="modalIconUse" href="#i-alert"/></svg></div>
+        <div>
+          <h2 class="modal-title" id="modalTitle">Confirm</h2>
+          <p class="modal-text" id="modalText"></p>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn ghost sm" id="modalCancel" type="button">Cancel</button>
+        <button class="btn primary sm" id="modalConfirm" type="button">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toasts"></div>
+</div>
+<script src="app.js?v=17"></script>
+</body>
+</html>

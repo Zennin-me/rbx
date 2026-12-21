@@ -1,0 +1,14 @@
+out/
+__pycache__/
+driver/wdk/
+*.exe
+*.dll
+*.sys
+*.obj
+*.pdb
+*.lib
+*.exp
+*.zip
+*.rar
+*.log
+*.bin

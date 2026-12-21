@@ -1,0 +1,230 @@
+name: Auto Decrypt Roblox & Release
+
+on:
+  schedule:
+    - cron: "0 */2 * * *"
+  workflow_dispatch:
+    inputs:
+      version_hash:
+        description: "Optional version-xxxx hash (empty = auto-detect latest from WEAO/Roblox)"
+        required: false
+        default: ""
+        type: string
+      channel:
+        description: "Channel when auto-detecting (auto, live, future)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - live
+          - future
+      no_int3:
+        description: "Skip INT3 branch trap recovery (--no-int3)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  decrypt-and-release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Resolve Target Version (WEAO / Roblox CDN)
+        id: ver
+        shell: python
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          import json, os, re, subprocess, urllib.request
+
+          def ver_tuple(v: str) -> tuple[int, ...]:
+              return tuple(int(x) for x in re.findall(r"\d+", v))
+
+          def fetch_json(url: str, ua: str = "Mozilla/5.0") -> dict:
+              req = urllib.request.Request(url, headers={"User-Agent": ua})
+              with urllib.request.urlopen(req, timeout=25) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          manual_hash = "${{ inputs.version_hash }}".strip()
+          channel = "${{ inputs.channel }}".strip() or "auto"
+
+          target_hash = ""
+          target_build = ""
+          target_kind = "manual"
+
+          if manual_hash:
+              target_hash = manual_hash
+              target_build = manual_hash
+          else:
+              live_hash, live_build = "", ""
+              future_hash, future_build = "", ""
+
+              try:
+                  w_cur = fetch_json("https://weao.xyz/api/versions/current", ua="WEAO-3PService")
+                  live_hash = (w_cur.get("Windows") or "").strip()
+                  live_build = ((w_cur.get("WindowsResponse") or {}).get("version") or "").strip()
+              except Exception as e:
+                  print(f"WEAO current failed ({e}), falling back to clientsettings")
+              if not live_hash:
+                  cs = fetch_json("https://clientsettings.roblox.com/v2/client-version/WindowsPlayer")
+                  live_hash = (cs.get("clientVersionUpload") or "").strip()
+                  live_build = (cs.get("version") or "").strip()
+
+              try:
+                  w_fut = fetch_json("https://weao.xyz/api/versions/future", ua="WEAO-3PService")
+                  future_hash = (w_fut.get("Windows") or "").strip()
+                  future_build = ((w_fut.get("WindowsResponse") or {}).get("version") or "").strip()
+              except Exception as e:
+                  print(f"WEAO future failed ({e}), falling back to DeployHistory.txt")
+                  req = urllib.request.Request("https://setup.rbxcdn.com/DeployHistory.txt", headers={"User-Agent": "Mozilla/5.0"})
+                  with urllib.request.urlopen(req, timeout=25) as resp:
+                      txt = resp.read().decode("utf-8", errors="replace")
+                  matches = re.findall(r"New WindowsPlayer (\S+) at .*?git hash:\s*(\d+\.\d+\.\d+\.\d+)", txt)
+                  if matches:
+                      future_hash, future_build = matches[-1]
+
+              if channel == "live":
+                  target_kind, target_hash, target_build = "live", live_hash, live_build
+              elif channel == "future" and future_hash:
+                  target_kind, target_hash, target_build = "future", future_hash, future_build
+              else:
+                  if future_hash and (not live_hash or ver_tuple(future_build) >= ver_tuple(live_build)):
+                      target_kind, target_hash, target_build = "future", future_hash, future_build
+                  else:
+                      target_kind, target_hash, target_build = "live", live_hash, live_build
+
+          if not target_hash:
+              raise RuntimeError("Failed to resolve target WindowsPlayer version hash")
+
+          r = subprocess.run(["gh", "release", "view", target_hash], capture_output=True, text=True)
+          already_released = (r.returncode == 0) and ("${{ github.event_name }}" != "workflow_dispatch")
+
+          print(f"Resolved: kind={target_kind} hash={target_hash} build={target_build} already_released={already_released}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version_hash={target_hash}\n")
+              out.write(f"build_ver={target_build or target_hash}\n")
+              out.write(f"kind={target_kind}\n")
+              out.write(f"already_released={'true' if already_released else 'false'}\n")
+
+      - name: Install Python Dependencies (Unicorn & Capstone)
+        if: steps.ver.outputs.already_released != 'true'
+        run: python -m pip install --upgrade pip unicorn capstone
+
+      - name: Build rblx_dumper & decrypt_offline
+        if: steps.ver.outputs.already_released != 'true'
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File .\build.ps1
+
+      - name: Download RobloxApp.zip from Roblox CDN (rdd.weao)
+        if: steps.ver.outputs.already_released != 'true'
+        shell: pwsh
+        run: |
+          $hash = "${{ steps.ver.outputs.version_hash }}"
+          $zipPath = Join-Path $env:RUNNER_TEMP "$hash-RobloxApp.zip"
+          $extractDir = Join-Path $env:RUNNER_TEMP "rbx_extract"
+          $rawDir = Join-Path $PWD "out\raw_cdn"
+          New-Item -ItemType Directory -Force -Path $extractDir, $rawDir | Out-Null
+
+          $urls = @(
+            "https://setup-aws.rbxcdn.com/$hash-RobloxApp.zip",
+            "https://setup.rbxcdn.com/$hash-RobloxApp.zip"
+          )
+          $downloaded = $false
+          foreach ($u in $urls) {
+            try {
+              Write-Host "Downloading $u ..."
+              Invoke-WebRequest -Uri $u -OutFile $zipPath -UseBasicParsing
+              $downloaded = $true
+              break
+            } catch {
+              Write-Warning "Failed $u : $_"
+            }
+          }
+          if (-not $downloaded) { throw "Failed to download RobloxApp.zip for $hash" }
+
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+          foreach ($name in @("RobloxPlayerBeta.exe", "RobloxPlayerBeta.dll")) {
+            $found = Get-ChildItem -Path $extractDir -Filter $name -Recurse | Select-Object -First 1
+            if (-not $found) { throw "Missing $name in $hash-RobloxApp.zip" }
+            Copy-Item -Force $found.FullName (Join-Path $rawDir $name)
+            Write-Host "Staged $name ($($found.Length) bytes)"
+          }
+          $wv2 = Get-ChildItem -Path $extractDir -Filter "WebView2Loader.dll" -Recurse | Select-Object -First 1
+          if (-not $wv2) {
+            $wv2Zip = Join-Path $env:RUNNER_TEMP "$hash-WebView2.zip"
+            $wv2Dir = Join-Path $env:RUNNER_TEMP "rbx_wv2"
+            New-Item -ItemType Directory -Force -Path $wv2Dir | Out-Null
+            foreach ($u in @(
+              "https://setup-aws.rbxcdn.com/$hash-WebView2.zip",
+              "https://setup.rbxcdn.com/$hash-WebView2.zip"
+            )) {
+              try {
+                Write-Host "Downloading $u ..."
+                Invoke-WebRequest -Uri $u -OutFile $wv2Zip -UseBasicParsing
+                Expand-Archive -Path $wv2Zip -DestinationPath $wv2Dir -Force
+                $wv2 = Get-ChildItem -Path $wv2Dir -Filter "WebView2Loader.dll" -Recurse | Select-Object -First 1
+                if ($wv2) { break }
+              } catch {
+                Write-Warning "Failed $u : $_"
+              }
+            }
+          }
+          if (-not $wv2) { throw "Missing WebView2Loader.dll for $hash" }
+          Copy-Item -Force $wv2.FullName (Join-Path $rawDir "WebView2Loader.dll")
+          Write-Host "Staged WebView2Loader.dll ($($wv2.Length) bytes)"
+
+      - name: Run Offline Decryption
+        if: steps.ver.outputs.already_released != 'true'
+        shell: pwsh
+        run: |
+          $hash = "${{ steps.ver.outputs.version_hash }}"
+          $argsList = @()
+          if ("${{ inputs.no_int3 }}" -eq "true") {
+            $argsList += "--no-int3"
+          }
+          Push-Location out
+          try {
+            & .\decrypt_offline_ci.exe @argsList
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+          $src = Join-Path $PWD "out\RobloxPlayerBeta.exe.offline_decrypted.exe"
+          if (-not (Test-Path $src)) { throw "Decrypted output not found: $src" }
+
+          $relDir = Join-Path $env:RUNNER_TEMP "release_assets"
+          New-Item -ItemType Directory -Force -Path $relDir | Out-Null
+          $dstName = "RobloxPlayerBeta_${hash}_decrypted.exe"
+          $dst = Join-Path $relDir $dstName
+          Copy-Item -Force $src $dst
+
+          $sha = (Get-FileHash -Path $dst -Algorithm SHA256).Hash.ToLower()
+          "$sha  $dstName" | Set-Content -Path (Join-Path $relDir "SHA256SUMS.txt") -Encoding ascii
+          Write-Host "Ready for release: $dstName (sha256=$sha)"
+
+      - name: Publish GitHub Release
+        if: steps.ver.outputs.already_released != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.version_hash }}
+          name: ${{ steps.ver.outputs.version_hash }} (${{ steps.ver.outputs.build_ver }})
+          body: |
+            Automated offline decryption for Roblox WindowsPlayer (`${{ steps.ver.outputs.kind }}`).
+            - **Version Hash:** `${{ steps.ver.outputs.version_hash }}`
+            - **Build:** `${{ steps.ver.outputs.build_ver }}`
+            - **INT3 Recovery:** `${{ inputs.no_int3 != true }}`
+          files: |
+            ${{ runner.temp }}\release_assets\RobloxPlayerBeta_*_decrypted.exe
+            ${{ runner.temp }}\release_assets\SHA256SUMS.txt
