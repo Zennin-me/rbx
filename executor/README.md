@@ -438,8 +438,11 @@ client to exit before injection. The default remains the known-good
   left with the public 106-site patch table; the stealth remap derives
   equivalent encodings at runtime from the clean snapshot rather than changing
   the detector.
-* **API coverage notes:** `getgc` returns a deterministic non-empty object set
-  rather than a full heap walk; `getcallbackvalue`/`getconnections`/
+* **API coverage notes:** `getgc()` walks the Luau GC page allocator and returns
+  all live closures (`getgc(true)`/`getgc(false)` additionally controls whether
+  tables are included), so scripts that scan `getgc()` for game closures
+  (`debug.getconstants` / `debug.info` / `debug.getupvalues` + `hookfunction`,
+  e.g. cast/aimbot hooks) find and hook them; `getcallbackvalue`/`getconnections`/
   `fireclickdetector` use instance proxies created through the executor's
   `Instance.new` bridge (BindableEvent/BindableFunction/ClickDetector);
   `getcustomasset` returns an `rbxasset://` workspace path; `setfpscap` stores

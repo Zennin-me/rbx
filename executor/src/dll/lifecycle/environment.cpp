@@ -20,6 +20,14 @@ const char* kListBuildHelper =
     "for i = 1, n do t[i] = args[i + 1] end\n"
     "return t\n";
 
+const char* kListAppendHelper =
+    "local args = table.pack(...)\n"
+    "local t = args[1]\n"
+    "local n = args[2]\n"
+    "local len = #t\n"
+    "for i = 1, n do t[len + i] = args[i + 2] end\n"
+    "return t\n";
+
 const char* kResponseBuildHelper =
     "local args = table.pack(...)\n"
     "local ok, code, body, rawHeaders, msg = args[1], args[2], args[3], args[4], args[5]\n"
@@ -1659,6 +1667,7 @@ bool EnsureEnvBuilt() {
     };
     for (auto& def : kHelperDefs) addHelper(def.first, def.second);
     addHelper("list_build", kListBuildHelper);
+    addHelper("list_append", kListAppendHelper);
     addHelper("response_build", kResponseBuildHelper);
 
     // Shared dispatcher proto used by hookfunction: function(...) return __NS_TARGET(...) end

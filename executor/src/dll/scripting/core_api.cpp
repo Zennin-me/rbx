@@ -453,21 +453,117 @@ int __fastcall fn_getreg(void*) {
     LRET(tvNil());
 }
 
+static uint64_t GcReadQword(uint64_t a) {
+    uint64_t v = 0;
+    __try { v = *(volatile uint64_t*)a; } __except (EXCEPTION_EXECUTE_HANDLER) { v = 0; }
+    return v;
+}
+
+static uint8_t GcReadByte(uint64_t a) {
+    uint8_t v = 0;
+    __try { v = *(volatile uint8_t*)a; } __except (EXCEPTION_EXECUTE_HANDLER) { v = 0; }
+    return v;
+}
+
+static bool GcPageInfo(uint64_t p, uint32_t& pageSize, uint32_t& blockSize) {
+    pageSize = blockSize = 0;
+    if (p < 0x10000 || (p & 0xFFF) != 0) return false;
+    bool ok = false;
+    __try {
+        uint32_t ps = *(volatile uint32_t*)(p + 0x20);
+        uint32_t bs = *(volatile uint32_t*)(p + 0x24);
+        if (bs >= 8 && bs <= 2048 && ps >= 0x1000 && ps <= 0x100000) {
+            pageSize = ps;
+            blockSize = bs;
+            ok = true;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = false;
+    }
+    return ok;
+}
+
+// Walks the Lua state's GC page lists (freegcopages[36] at gs+0x78 and the
+// allgcopages list head at gs+0x1B8). Each page has a 0x40-byte header followed
+// by fixed-size blocks; GC blocks keep their GC header (tt at +0) even when
+// free (tt=0), so scanning for live type bytes yields every allocated object.
+static void ScanGcHeapRaw(uint64_t L, bool includeTables, std::vector<TValue>& out) {
+    out.clear();
+    uint64_t gs = GcReadQword(L + 0x20);
+    if (gs < 0x10000) return;
+    std::unordered_set<uint64_t> seen;
+    std::vector<uint64_t> pages;
+    std::vector<uint64_t> work;
+    auto addPage = [&](uint64_t p) {
+        uint32_t ps = 0, bs = 0;
+        if (!GcPageInfo(p, ps, bs)) return;
+        if (seen.insert(p).second) {
+            pages.push_back(p);
+            work.push_back(p);
+        }
+    };
+    for (int i = 0; i < 36; ++i) addPage(GcReadQword(gs + 0x78 + (uint64_t)i * 8));
+    for (uint64_t off = 0x1A0; off <= 0x1D0; off += 8) addPage(GcReadQword(gs + off));
+    while (!work.empty()) {
+        uint64_t p = work.back();
+        work.pop_back();
+        for (int l = 0; l < 4; ++l) addPage(GcReadQword(p + (uint64_t)l * 8));
+    }
+    for (uint64_t p : pages) {
+        uint32_t ps = 0, bs = 0;
+        if (!GcPageInfo(p, ps, bs)) continue;
+        uint64_t pageBytes = (uint64_t)ps + 0x18ULL;
+        if (pageBytes < 0x1000 || pageBytes > 0x40000 || (pageBytes & 0xFFF) != 0) continue;
+        if (pageBytes <= 0x40) continue;
+        uint64_t count = (pageBytes - 0x40) / bs;
+        if (count > 8192) count = 8192;
+        for (uint64_t i = 0; i < count; ++i) {
+            uint64_t block = p + 0x40 + i * (uint64_t)bs;
+            uint8_t tt = GcReadByte(block);
+            if (tt == TT_FUNCTION) {
+                out.push_back(tvObj(block, TT_FUNCTION));
+            } else if (includeTables && tt == TT_TABLE) {
+                out.push_back(tvObj(block, TT_TABLE));
+            }
+            if (out.size() >= 262144) break;
+        }
+        if (out.size() >= 262144) break;
+    }
+}
+
 int __fastcall fn_ns_scan_gc(void*) {
     TValue* arg = Arg(1);
     bool includeTables = arg && arg->tt != TT_NIL && !(arg->tt == TT_BOOL && (uint32_t)arg->val == 0);
     uint64_t L = CurL();
     if (L < 0x10000) LRET(tvNil());
-    std::vector<TValue> vals(8192);
-    int count = ScanGcRaw(L, includeTables, vals.data(), (int)vals.size());
-    vals.resize((size_t)count);
-    std::vector<TValue> hargs;
-    hargs.reserve(vals.size() + 1);
-    hargs.push_back(tvNum((double)vals.size()));
-    for (auto& v : vals) hargs.push_back(v);
+    std::vector<TValue> vals;
+    vals.reserve(16384);
+    ScanGcHeapRaw(L, includeTables, vals);
+    if (vals.empty()) {
+        // Defensive fallback for an unexpected GC layout: scan live Lua stack frames.
+        std::vector<TValue> stackVals(8192);
+        int count = ScanGcRaw(L, includeTables, stackVals.data(), (int)stackVals.size());
+        vals.assign(stackVals.begin(), stackVals.begin() + count);
+    }
     std::vector<TValue> rr;
-    if (CallHelper("list_build", hargs, rr) && !rr.empty() && rr[0].tt == TT_TABLE) LRET(rr[0]);
-    LRET(tvNil());
+    if (!CallHelper("list_build", { tvNum(0) }, rr) || rr.empty() || rr[0].tt != TT_TABLE) LRET(tvNil());
+    TValue tbl = rr[0];
+    size_t mark = TopOff();
+    PushTV(tbl); // keep table rooted across helper calls
+    EnsureLuaStack(L, 256);
+    const size_t kBatch = 200;
+    for (size_t off = 0; off < vals.size(); off += kBatch) {
+        size_t n = (std::min)(kBatch, vals.size() - off);
+        std::vector<TValue> args;
+        args.reserve(n + 2);
+        args.push_back(tbl);
+        args.push_back(tvNum((double)n));
+        for (size_t i = 0; i < n; ++i) args.push_back(vals[off + i]);
+        std::vector<TValue> ar;
+        if (!CallHelper("list_append", args, ar)) break;
+    }
+    RestoreTopOff(mark);
+    LRET(tbl);
 }
 
 int __fastcall fn_getfunctionhash(void*) {
