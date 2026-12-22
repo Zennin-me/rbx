@@ -4,7 +4,10 @@
 #include "../logging/logging.hpp"
 #include "../roblox/roblox.hpp"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <unordered_map>
@@ -274,23 +277,68 @@ int __fastcall fn_ns_set_special_name(void*) {
     LRET(tvBool(true));
 }
 
+// Matches Luau's luaL_checkinteger/level conversion for debug.info:
+// numbers and numeric strings are accepted; NaN/negative/overflow values map
+// to a negative level so the caller can raise "level can't be negative".
+static bool ParseDebugInfoLevel(const TValue* a, int& levelOut) {
+    double d = 0;
+    if (a->tt == TT_NUMBER) {
+        memcpy(&d, &a->val, 8);
+    } else if (a->tt == TT_STRING) {
+        std::string s = ReadTString(a->val);
+        const char* start = s.c_str();
+        char* end = nullptr;
+        d = std::strtod(start, &end);
+        if (end == start) return false;
+        while (*end && std::isspace((unsigned char)*end)) ++end;
+        if (*end != '\0') return false;
+    } else {
+        return false;
+    }
+    int level;
+    if (d != d || d >= 2147483648.0 || d < -2147483648.0) level = INT32_MIN;
+    else level = (int)d; // truncates toward zero, like lua_tointeger
+    levelOut = level;
+    return true;
+}
+
+static const char* DebugInfoTypeName(const TValue* a) {
+    if (!a) return "no value";
+    switch (a->tt) {
+        case TT_NIL: return "nil";
+        case TT_BOOL: return "boolean";
+        case TT_NUMBER: return "number";
+        case TT_STRING: return "string";
+        case TT_TABLE: return "table";
+        case TT_FUNCTION: return "function";
+        case TT_USERDATA: return "userdata";
+        case TT_THREAD: return "thread";
+        case TT_BUFFER: return "buffer";
+        case TT_LIGHTUD: return "userdata";
+        default: return "value";
+    }
+}
+
 int __fastcall fn_debug_info(void*) {
     TValue* a = Arg(1);
-    if (!a) LRET(tvNil());
+    if (!a) return RaiseLuaError("invalid argument #1 to 'info' (function or level expected)");
     TValue selfVal{};
     TValue baseVal{};
     bool haveCustom = false;
     std::string custom;
-    if (a->tt == TT_NUMBER) {
-        double d = 0;
-        memcpy(&d, &a->val, 8);
-        int level = (int)d;
+    if (a->tt == TT_NUMBER || a->tt == TT_STRING) {
+        int level = 0;
+        if (!ParseDebugInfoLevel(a, level))
+            return RaiseLuaError("invalid argument #1 to 'info' (function or level expected)");
+        if (level < 0)
+            return RaiseLuaError("invalid argument #1 to 'info' (level can't be negative)");
         uint64_t frame = FrameAtLevel(CurL(), level);
-        if (!frame) LRET(tvNil());
+        // Out-of-range levels return no values in native Luau.
+        if (!frame) return 0;
         uint64_t fslot = rd64(frame + R::Ci_Func);
-        if (fslot < 0x10000) LRET(tvNil());
+        if (fslot < 0x10000) return 0;
         TValue fv = *(TValue*)fslot;
-        if (fv.tt != TT_FUNCTION) LRET(tvNil());
+        if (fv.tt != TT_FUNCTION) return 0;
         selfVal = fv;
         baseVal = fv;
     } else if (a->tt == TT_FUNCTION) {
@@ -307,44 +355,48 @@ int __fastcall fn_debug_info(void*) {
         uint64_t ov = GetClosureDebugOverrideChecked(cl);
         if (ov > 0x10000) baseVal = tvObj(ov, TT_FUNCTION);
     } else if (a->tt == TT_USERDATA) {
+        // Executor extension: ProtoProxy userdata returned by debug.getproto
+        // is introspectable with debug.info. Other userdata matches native
+        // behavior and is rejected.
+        uint64_t p = 0;
+        if (!GetProtoFromProxy(a->val, p))
+            return RaiseLuaError("invalid argument #1 to 'info' (function or level expected)");
         selfVal = *a;
         baseVal = *a;
     } else {
-        LRET(tvNil());
+        return RaiseLuaError("invalid argument #1 to 'info' (function or level expected)");
     }
 
     bool isC = false, isProxy = false;
     uint64_t proto = 0, closure = 0;
     if (baseVal.tt == TT_FUNCTION) {
         ResolvedInfo r = ResolveInfo(&baseVal);
-        if (!r.ok) LRET(tvNil());
+        if (!r.ok) return 0;
         isC = r.isC;
         isProxy = r.isProxy;
         proto = r.proto;
         closure = r.closure;
     } else if (baseVal.tt == TT_USERDATA) {
         uint64_t p = 0;
-        if (!GetProtoFromProxy(baseVal.val, p)) LRET(tvNil());
+        if (!GetProtoFromProxy(baseVal.val, p)) return 0;
         isProxy = true;
         proto = p;
     } else {
-        LRET(tvNil());
+        return 0;
     }
 
     std::string name;
     std::string shortSrc;
     int linedefined = -1;
     int numparams = 0;
-    int nups = 0;
     bool isVararg = false;
     if (isC) {
         shortSrc = "[C]";
         linedefined = -1;
         numparams = 0;
         isVararg = true;
-        nups = closure > 0x10000 ? ClosureNupvalues(closure) : 0;
     } else {
-        if (proto < 0x10000) LRET(tvNil());
+        if (proto < 0x10000) return 0;
         std::string src = SafeTString(ProtoSource(proto));
         if (src.empty()) src = "=?";
         shortSrc = src;
@@ -353,29 +405,47 @@ int __fastcall fn_debug_info(void*) {
         linedefined = ProtoLineDefined(proto);
         numparams = rd8(proto + Proto::NumParams);
         isVararg = rd8(proto + Proto::IsVarArg) != 0;
-        nups = isProxy ? rd8(proto + Proto::Nups)
-                       : (closure > 0x10000 ? ClosureNupvalues(closure) : rd8(proto + Proto::Nups));
     }
     if (haveCustom) name = custom;
 
     std::string opts = "snla";
-    TValue* o = Arg(2);
-    if (o && o->tt == TT_STRING) opts = ArgStr(2);
+    if (NArgs() >= 2) {
+        TValue* o = Arg(2);
+        if (!o) return RaiseLuaError("invalid argument #2 to 'info' (string expected, got nil)");
+        if (o->tt == TT_STRING) opts = ReadTString(o->val);
+        else if (o->tt == TT_NUMBER) opts = TVString(*o);
+        else {
+            std::string msg = std::string("invalid argument #2 to 'info' (string expected, got ") +
+                              DebugInfoTypeName(o) + ")";
+            return RaiseLuaError(msg.c_str());
+        }
+    }
     int pushed = 0;
+    unsigned seen = 0;
     for (char ch : opts) {
+        unsigned bit = 0;
+        switch (ch) {
+        case 'n': bit = 1u << 0; break;
+        case 's': bit = 1u << 1; break;
+        case 'l': bit = 1u << 2; break;
+        case 'f': bit = 1u << 3; break;
+        case 'a': bit = 1u << 4; break;
+        default:
+            return RaiseLuaError("invalid argument #2 to 'info' (invalid option)");
+        }
+        if (seen & bit)
+            return RaiseLuaError("invalid argument #2 to 'info' (duplicate option)");
+        seen |= bit;
         switch (ch) {
         case 'n': PushString(name); pushed++; break;
         case 's': PushString(shortSrc); pushed++; break;
         case 'l': PushTV(tvNum((double)linedefined)); pushed++; break;
         case 'f': PushTV(selfVal); pushed++; break;
-        case 'u': PushTV(tvNum((double)nups)); pushed++; break;
         case 'a':
             PushTV(tvNum((double)numparams));
             PushTV(tvBool(isVararg));
             pushed += 2;
             break;
-        default:
-            return RaiseLuaError("invalid option");
         }
     }
     return pushed;

@@ -92,6 +92,45 @@ cache.invalidate = ns_cache_invalidate
 cache.iscached = ns_cache_iscached
 cache.replace = ns_cache_replace
 
+-- MemStorageService is RobloxScript-gated. Emulate its key/value store for
+-- executor scripts without exposing the broad RobloxScript capability.
+do
+    local memStore = {}
+    local function keyStr(k) return tostring(k) end
+    -- Instance methods are unbound when indexed; self is the first argument.
+    local function memSetItem(self, k, v)
+        memStore[keyStr(k)] = tostring(v)
+    end
+    local function memGetItem(self, k, defaultValue)
+        local v = memStore[keyStr(k)]
+        if v == nil then return defaultValue end
+        return v
+    end
+    local function memHasItem(self, k)
+        return memStore[keyStr(k)] ~= nil
+    end
+    local function memRemoveItem(self, k)
+        memStore[keyStr(k)] = nil
+    end
+    __ns_set_helper("mem_set_item", memSetItem)
+    __ns_set_helper("mem_get_item", memGetItem)
+    __ns_set_helper("mem_has_item", memHasItem)
+    __ns_set_helper("mem_remove_item", memRemoveItem)
+end
+
+-- UserGameSettings tutorial state is RobloxScript-gated; emulate the flags.
+do
+    local tutorialState = {}
+    local function tutorialSet(self, id, value)
+        tutorialState[tostring(id)] = value and true or false
+    end
+    local function tutorialGet(self, id)
+        return tutorialState[tostring(id)] == true
+    end
+    __ns_set_helper("tutorial_set", tutorialSet)
+    __ns_set_helper("tutorial_get", tutorialGet)
+end
+
 -- Script-visible game stays the real DataModel Instance. Lua dispatcher
 -- wrappers are installed by C++ into the VM's cached Instance metamethod
 -- slots so FlowVM/Luraph fingerprinting still sees the native closures, while
@@ -1767,11 +1806,26 @@ const std::vector<std::pair<std::string, std::string>> kHelperDefs = {
       "return place, job\n" },
     { "request_parse",
       "local opt = ...\n"
+      "local rawUrl = opt.Url\n"
+      "local urlOk = type(rawUrl) == 'string'\n"
+      "local url = urlOk and rawUrl or ''\n"
+      "local method = opt.Method\n"
+      "if type(method) ~= 'string' then method = 'GET' end\n"
+      "local body = opt.Body\n"
+      "if type(body) ~= 'string' then body = '' end\n"
       "local h = {}\n"
-      "if type(opt.Headers) == 'table' then for k, v in pairs(opt.Headers) do h[#h+1] = tostring(k) .. ': ' .. tostring(v) end end\n"
-      "return tostring(opt.Url or ''), tostring(opt.Method or 'GET'), tostring(opt.Body or ''), table.concat(h, '\\r\\n')\n" },
+      "if type(opt.Headers) == 'table' then\n"
+      "  for k, v in pairs(opt.Headers) do\n"
+      "    local kt, vt = type(k), type(v)\n"
+      "    if (kt == 'string' or kt == 'number') and (vt == 'string' or vt == 'number' or vt == 'boolean') then\n"
+      "      h[#h + 1] = tostring(k) .. ': ' .. tostring(v)\n"
+      "    end\n"
+      "  end\n"
+      "end\n"
+      "return url, method, body, table.concat(h, '\\r\\n'), urlOk and '1' or '0'\n" },
     { "gethui_impl",
       "return game:GetService('CoreGui') or game:GetService('Players'):FindFirstChildOfClass('PlayerGui') or workspace\n" },
+    { "get_user_agent", "return 'Roblox/WinInet'\n" },
     { "get_local_player",
       "local ok, players = pcall(function() return game:GetService('Players') end)\n"
       "if not ok or not players then return nil end\n"

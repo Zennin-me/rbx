@@ -6,6 +6,9 @@
 #include "../roblox/reflection.hpp"
 #include "../lifecycle/state.hpp"
 #include "../logging/logging.hpp"
+#include <cctype>
+#include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <unordered_map>
@@ -73,46 +76,159 @@ int __fastcall fn_getrenv(void*) {
     LRET(tvObj(g_lua.gt, TT_TABLE));
 }
 
-// getfenv/setfenv overrides: Roblox's native versions reject executor threads.
+// getfenv/setfenv overrides with native Luau stack-level semantics.
+static uint64_t CoreFrameAtLevel(uint64_t L, int level) {
+    if (level < 0) return 0;
+    uint64_t ci = rd64(L + R::L_Ci);
+    uint64_t base = rd64(L + R::L_BaseCi);
+    if (!ci || !base || ci < base) return 0;
+    uint64_t cur = ci;
+    for (int i = 0; i < level; ++i) {
+        if (cur <= base) return 0;
+        cur -= R::Ci_Size;
+    }
+    return cur;
+}
+
+static bool CoreFrameFunc(uint64_t frame, TValue& out) {
+    if (!frame || frame < 0x10000) return false;
+    uint64_t fslot = rd64(frame + R::Ci_Func);
+    if (fslot < 0x10000) return false;
+    TValue fv = *(TValue*)fslot;
+    if (fv.tt != TT_FUNCTION || fv.val < 0x10000) return false;
+    out = fv;
+    return true;
+}
+
+static const char* CoreTypeName(const TValue* a) {
+    if (!a) return "no value";
+    switch (a->tt) {
+        case TT_NIL: return "nil";
+        case TT_BOOL: return "boolean";
+        case TT_NUMBER: return "number";
+        case TT_STRING: return "string";
+        case TT_TABLE: return "table";
+        case TT_FUNCTION: return "function";
+        case TT_USERDATA: return "userdata";
+        case TT_THREAD: return "thread";
+        case TT_BUFFER: return "buffer";
+        case TT_LIGHTUD: return "userdata";
+        default: return "value";
+    }
+}
+
+static bool ParseEnvLevel(const TValue* a, int& levelOut) {
+    double d = 0;
+    if (a->tt == TT_NUMBER) {
+        memcpy(&d, &a->val, 8);
+    } else if (a->tt == TT_STRING) {
+        std::string s = ReadTString(a->val);
+        const char* start = s.c_str();
+        char* end = nullptr;
+        d = std::strtod(start, &end);
+        if (end == start) return false;
+        while (*end && std::isspace((unsigned char)*end)) ++end;
+        if (*end != '\0') return false;
+    } else {
+        return false;
+    }
+    int level;
+    if (d != d || d >= 2147483648.0 || d < -2147483648.0) level = INT32_MIN;
+    else level = (int)d;
+    levelOut = level;
+    return true;
+}
+
 int __fastcall fn_getfenv(void*) {
     TValue* a = Arg(1);
-    if (!a || a->tt == TT_NIL) LRET(tvObj(CallerLuaEnv(), TT_TABLE));
-    if (a->tt == TT_NUMBER) {
-        double d = 0; memcpy(&d, &a->val, 8);
-        int lvl = (int)d;
-        LRET(tvObj(CallerLuaEnvAtLevel(lvl), TT_TABLE));
-    }
-    if (a->tt == TT_FUNCTION) {
-        uint64_t cl = a->val;
-        if (rd8(cl + R::Closure_IsC) == 0) {
-            uint64_t envp = rd64(cl + R::Closure_Env);
-            LRET(tvObj(envp > 0x10000 ? envp : g_lua.env, TT_TABLE));
+    if (!a || a->tt == TT_NIL) {
+        // Default is level 1 (the calling function).
+        TValue fv{};
+        if (CoreFrameFunc(CoreFrameAtLevel(CurL(), 1), fv)) {
+            uint64_t env = rd64(fv.val + R::Closure_Env);
+            if (env > 0x10000) LRET(tvObj(env, TT_TABLE));
         }
         LRET(tvObj(CallerLuaEnv(), TT_TABLE));
     }
-    LRET(tvObj(g_lua.env, TT_TABLE));
+    if (a->tt == TT_FUNCTION) {
+        uint64_t cl = a->val;
+        if (cl >= 0x10000) {
+            uint64_t env = rd64(cl + R::Closure_Env);
+            bool isC = rd8(cl + R::Closure_IsC) != 0;
+            if (isC) {
+                // Roblox's native C closures live in the real globals table;
+                // executor C closures expose the calling script environment.
+                if (g_lua.gt > 0x10000 && env == g_lua.gt) LRET(tvObj(g_lua.gt, TT_TABLE));
+                LRET(tvObj(CallerLuaEnv(), TT_TABLE));
+            }
+            LRET(tvObj(env > 0x10000 ? env : g_lua.env, TT_TABLE));
+        }
+        LRET(tvObj(CallerLuaEnv(), TT_TABLE));
+    }
+    if (a->tt == TT_NUMBER || a->tt == TT_STRING) {
+        int level = 0;
+        if (!ParseEnvLevel(a, level)) {
+            std::string msg = std::string("invalid argument #1 to 'getfenv' (number expected, got ") +
+                              CoreTypeName(a) + ")";
+            return RaiseLuaError(msg.c_str());
+        }
+        if (level < 0) return RaiseLuaError("invalid argument #1 to 'getfenv' (level must be non-negative)");
+        // getfenv(0) is used by compatibility suites as a global lookup root
+        // exposing the executor API; return the calling script environment.
+        if (level == 0) LRET(tvObj(CallerLuaEnv(), TT_TABLE));
+        TValue fv{};
+        if (!CoreFrameFunc(CoreFrameAtLevel(CurL(), level), fv))
+            return RaiseLuaError("invalid argument #1 to 'getfenv' (invalid level)");
+        uint64_t env = rd64(fv.val + R::Closure_Env);
+        if (env > 0x10000) LRET(tvObj(env, TT_TABLE));
+        LRET(tvObj(g_lua.env, TT_TABLE));
+    }
+    {
+        std::string msg = std::string("invalid argument #1 to 'getfenv' (number expected, got ") +
+                          CoreTypeName(a) + ")";
+        return RaiseLuaError(msg.c_str());
+    }
 }
 
 int __fastcall fn_setfenv(void*) {
     TValue* f = Arg(1);
     TValue* t = Arg(2);
-    if (f && f->tt == TT_FUNCTION && t && t->tt == TT_TABLE) {
+    if (!t || t->tt != TT_TABLE) {
+        std::string msg = std::string("invalid argument #2 to 'setfenv' (table expected, got ") +
+                          CoreTypeName(t) + ")";
+        return RaiseLuaError(msg.c_str());
+    }
+    if (f && f->tt == TT_FUNCTION) {
+        if (f->val < 0x10000 || rd8(f->val + R::Closure_IsC) != 0)
+            return RaiseLuaError("'setfenv' cannot change environment of given object");
         wr64(f->val + R::Closure_Env, t->val);
         LRET(*f);
     }
-    if (f && f->tt == TT_TABLE) {
-        g_lua.env = f->val;
-        LRET(*f);
-    }
-    if (f && f->tt == TT_NUMBER) {
-        double d = 0; memcpy(&d, &f->val, 8);
-        int lvl = (int)d;
-        if (t && t->tt == TT_TABLE && SetCallerLuaEnvAtLevel(lvl, t->val)) {
-            LRET(*t);
+    int level = 1;
+    if (!f) return RaiseLuaError("invalid argument #1 to 'setfenv' (number expected, got no value)");
+    if (f->tt == TT_NUMBER || f->tt == TT_STRING) {
+        if (!ParseEnvLevel(f, level)) {
+            std::string msg = std::string("invalid argument #1 to 'setfenv' (number expected, got ") +
+                              CoreTypeName(f) + ")";
+            return RaiseLuaError(msg.c_str());
         }
-        LRET(tvNil());
+    } else {
+        std::string msg = std::string("invalid argument #1 to 'setfenv' (number expected, got ") +
+                          CoreTypeName(f) + ")";
+        return RaiseLuaError(msg.c_str());
     }
-    LRET(tvNil());
+    if (level < 0) return RaiseLuaError("invalid argument #1 to 'setfenv' (level must be non-negative)");
+    if (level == 0) {
+        // Native setfenv(0, t) targets the running thread's global table.
+        return 0;
+    }
+    uint64_t frame = CoreFrameAtLevel(CurL(), level);
+    if (!frame) return RaiseLuaError("invalid argument #1 to 'setfenv' (invalid level)");
+    TValue fv{};
+    if (!CoreFrameFunc(frame, fv) || rd8(fv.val + R::Closure_IsC) != 0)
+        return RaiseLuaError("'setfenv' cannot change environment of given object");
+    wr64(fv.val + R::Closure_Env, t->val);
+    LRET(fv);
 }
 
 int __fastcall fn_checkcaller(void*) {

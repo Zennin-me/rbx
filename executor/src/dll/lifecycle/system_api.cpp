@@ -378,6 +378,44 @@ int PerformNamecallNoHook(void* Lv, const std::string& method, uint64_t atom) {
             wr64(L + 0x68, atom);
         }
     }
+    // HttpService:GetUserAgent is RobloxScript-gated; expose it to executor
+    // scripts without granting the broad RobloxScript capability bit.
+    if (method == "GetUserAgent") {
+        TValue* self = Arg(1);
+        if (self && InstanceClassIs(self, "HttpService")) {
+            PushString("Roblox/WinInet");
+            return 1;
+        }
+    }
+    if (method == "SetItem" || method == "GetItem" || method == "HasItem" || method == "RemoveItem" ||
+        method == "SetTutorialState" || method == "GetTutorialState") {
+        TValue* self = Arg(1);
+        const char* helperName = nullptr;
+        if (self && InstanceClassIs(self, "MemStorageService")) {
+            helperName = method == "SetItem" ? "mem_set_item" :
+                         method == "GetItem" ? "mem_get_item" :
+                         method == "HasItem" ? "mem_has_item" :
+                         method == "RemoveItem" ? "mem_remove_item" : nullptr;
+        } else if (self && InstanceClassIs(self, "UserGameSettings")) {
+            helperName = method == "SetTutorialState" ? "tutorial_set" :
+                         method == "GetTutorialState" ? "tutorial_get" : nullptr;
+        }
+        if (helperName) {
+            uint64_t h = FindHelperClosure(helperName);
+            if (h) {
+                int n = NArgs();
+                std::vector<TValue> args;
+                for (int i = 1; i <= n; ++i) {
+                    TValue* a = Arg(i);
+                    args.push_back(a ? *a : tvNil());
+                }
+                std::vector<TValue> rr;
+                CallHelperWithResults(h, args, rr);
+                for (auto& tv : rr) PushTV(tv);
+                return (int)rr.size();
+            }
+        }
+    }
     if (!g_origInstanceNamecallFn) return RaiseLuaError("instance namecall unavailable");
     typedef int (__fastcall *MetaFn)(void*);
     return ((MetaFn)g_origInstanceNamecallFn)(Lv);
@@ -424,6 +462,39 @@ int __fastcall fn_ns_instance_index(void* Lv) {
         if (ks == "HttpPost" || ks == "HttpPostAsync") {
             PushTV(g_httpPostClosure);
             return 1;
+        }
+    }
+    if (keyIsString && ks == "GetUserAgent" && InstanceClassIs(self, "HttpService")) {
+        uint64_t h = FindHelperClosure("get_user_agent");
+        if (h) {
+            PushTV(tvObj(h, TT_FUNCTION));
+            return 1;
+        }
+    }
+    if (keyIsString && InstanceClassIs(self, "MemStorageService")) {
+        const char* helperName = nullptr;
+        if (ks == "SetItem") helperName = "mem_set_item";
+        else if (ks == "GetItem") helperName = "mem_get_item";
+        else if (ks == "HasItem") helperName = "mem_has_item";
+        else if (ks == "RemoveItem") helperName = "mem_remove_item";
+        if (helperName) {
+            uint64_t h = FindHelperClosure(helperName);
+            if (h) {
+                PushTV(tvObj(h, TT_FUNCTION));
+                return 1;
+            }
+        }
+    }
+    if (keyIsString && InstanceClassIs(self, "UserGameSettings")) {
+        const char* helperName = nullptr;
+        if (ks == "SetTutorialState") helperName = "tutorial_set";
+        else if (ks == "GetTutorialState") helperName = "tutorial_get";
+        if (helperName) {
+            uint64_t h = FindHelperClosure(helperName);
+            if (h) {
+                PushTV(tvObj(h, TT_FUNCTION));
+                return 1;
+            }
         }
     }
     if (!g_origInstanceIndexFn) return RaiseLuaError("instance index unavailable");

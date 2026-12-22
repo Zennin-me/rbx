@@ -91,11 +91,13 @@ static void ApplyHeaders(HINTERNET req, const std::string& headers, bool robloxU
 
 int __fastcall fn_request(void*) {
     TValue* opt = Arg(1);
-    if (!opt || opt->tt != TT_TABLE) LRET(tvNil());
+    if (!opt || opt->tt != TT_TABLE) return RaiseLuaError("invalid URL");
     std::vector<TValue> r;
-    if (!CallHelper("request_parse", { *opt }, r) || r.size() < 4) LRET(tvNil());
+    if (!CallHelper("request_parse", { *opt }, r) || r.size() < 5) return RaiseLuaError("invalid URL");
     std::string url = TVString(r[0]), method = TVString(r[1]), body = TVString(r[2]), headers = TVString(r[3]);
-    if (url.empty()) return RaiseLuaError("invalid URL");
+    // Reject non-string Url values (including proxy tables with __tostring
+    // metamethods) without invoking any Lua coercion metamethod.
+    if (TVString(r[4]) != "1" || url.empty()) return RaiseLuaError("invalid URL");
     RequireHttpUrl(url);
     for (char& c : method) c = (char)toupper((unsigned char)c);
     if (method.empty()) method = "GET";
