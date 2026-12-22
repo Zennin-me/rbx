@@ -314,6 +314,16 @@ void prefill_layout_schema(OffsetsResult& o, u32 timestamp) {
     S("Raknet.PacketData", 0x38);
     S("Raknet.AddressSize", 48);
     S("Raknet.PeTimeStamp", timestamp);
+    S("Raknet.RbxConnInnerOff", 0xA40);
+    S("Raknet.RbxConnPayloadData", 0x10);
+    S("Raknet.RbxConnPayloadLength", 0x30);
+    S("Raknet.RbxConnElemStride", 0x58);
+    S("Raknet.RbxConnElemInlineFlag", 0x38);
+    S("Raknet.RbxConnElemOffset", 0x40);
+    S("Raknet.RbxConnElemData", 0x0);
+    S("Raknet.RbxConnElemEnd", 0x8);
+    S("Raknet.RbxConnElemInlineData", 0x18);
+    S("Raknet.RbxConnElemInlineEnd", 0x20);
 
     S("Guards.FreeBlockFrame", 0x38);
     S("Guards.VmStateRegA", 12);
@@ -372,6 +382,150 @@ void detect_rtti_values(const RttiDatabase& rtti, OffsetsResult& out) {
     set_primary("?AV?$FunctionScriptSlotImpl@$00@Lua@RBX@@", "Signals.SlotVtableLuaProtected");
     set_primary("?AVWaitScriptSlot@Lua@RBX@@", "Signals.SlotVtableWait");
 
+}
+
+// ---------------------------------------------------------------------------
+// RakNet RakPeer / Network::Client vtables and send-slot discovery
+// ---------------------------------------------------------------------------
+void detect_raknet_tables(const FlatImage& img, const RttiDatabase& rtti, OffsetsResult& out) {
+    const SectionInfo* text = img.section(".text");
+    if (!text) return;
+    const u64 text_lo = img.image_base + text->va;
+    const u64 text_hi = text_lo + text->vsize;
+    auto readq = [&](u64 rva, u64& v) -> bool {
+        if (rva + 8 > img.bytes.size()) return false;
+        std::memcpy(&v, img.bytes.data() + rva, 8);
+        return true;
+    };
+
+    if (auto v = rtti.primary_vtable("?AVRakPeer@RakNet@@" ); v) {
+        const u64 vt = *v;
+        out.set("Raknet.PeerVTable", vt, "rtti");
+        u32 slots = 0;
+        for (u32 i = 0; i < 512; ++i) {
+            u64 p = 0;
+            if (!readq(vt + static_cast<u64>(i) * 8, p)) break;
+            if (p < text_lo || p >= text_hi) break;
+            slots = i + 1;
+        }
+        if (slots) out.set("Raknet.PeerVTableSlots", slots, "vtable-scan");
+        auto find_slot = [&](const char* fn_key, const char* slot_key) {
+            if (!out.has(fn_key)) return;
+            const u64 target = img.image_base + out.value(fn_key);
+            for (u32 i = 0; i < slots; ++i) {
+                u64 p = 0;
+                if (!readq(vt + static_cast<u64>(i) * 8, p)) break;
+                if (p == target) {
+                    out.set(slot_key, static_cast<u64>(i) * 8, "vtable-scan");
+                    break;
+                }
+            }
+        };
+        find_slot("Raknet.SendShared", "Raknet.SendSharedSlot");
+        find_slot("Raknet.SendStream", "Raknet.SendStreamSlot");
+        find_slot("Raknet.SendRaw", "Raknet.SendRawSlot");
+    }
+    if (auto v = rtti.primary_vtable("?AVClient@Network@RBX@@")) {
+        out.set("Raknet.ClientVTable", *v, "rtti");
+    }
+    if (auto v = rtti.primary_vtable("?AVRbxTransportConnection@NetworkBase@RBX@@")) {
+        const u64 vt = *v;
+        out.set("Raknet.RbxConnVTable", vt, "rtti");
+        u32 slots = 0;
+        for (u32 i = 0; i < 128; ++i) {
+            u64 p = 0;
+            if (!readq(vt + static_cast<u64>(i) * 8, p)) break;
+            if (p < text_lo || p >= text_hi) break;
+            slots = i + 1;
+        }
+        if (slots) out.set("Raknet.RbxConnVTableSlots", slots, "vtable-scan");
+        auto find_conn_slot = [&](const char* fn_key, const char* slot_key) {
+            if (!out.has(fn_key)) return;
+            const u64 target = img.image_base + out.value(fn_key);
+            for (u32 i = 0; i < slots; ++i) {
+                u64 p = 0;
+                if (!readq(vt + static_cast<u64>(i) * 8, p)) break;
+                if (p == target) {
+                    out.set(slot_key, static_cast<u64>(i) * 8, "vtable-scan");
+                    break;
+                }
+            }
+        };
+        find_conn_slot("RbxTransport.Client.Send", "Raknet.RbxConnSendRawSlot");
+        find_conn_slot("RbxTransport.Client.SendStream", "Raknet.RbxConnSendSlot");
+        // SendRaw/Send dereference the inner RtcAppConnection at [conn + off].
+        for (u32 i = 0; i < slots; ++i) {
+            u64 p = 0;
+            if (!readq(vt + static_cast<u64>(i) * 8, p)) break;
+            if (p < text_lo || p >= text_hi) continue;
+            const u64 fn_rva = p - img.image_base;
+            const u64 seg_end = std::min<u64>(img.bytes.size(), fn_rva + 0x180);
+            for (u64 q = fn_rva; q + 11 <= seg_end; ++q) {
+                const u8* b = img.bytes.data() + q;
+                if (b[0] == 0x48 && b[1] == 0x8B && (b[2] == 0x8F || b[2] == 0x8B || b[2] == 0x8E) &&
+                    b[7] == 0x48 && b[8] == 0x8B && b[9] == 0x01) {
+                    u32 member = 0;
+                    std::memcpy(&member, b + 3, 4);
+                    if (member >= 0x400 && member <= 0x2000) {
+                        out.set("Raknet.RbxConnInnerOff", member, "pattern");
+                        break;
+                    }
+                }
+            }
+            if (out.has("Raknet.RbxConnInnerOff")) break;
+        }
+        // Receive-drain slot: copies inner 0x70-byte messages into 0x58-byte
+        // out-vector elements (add qword ptr [rdi+8], 0x58 / add rbx, 0x70).
+        static const u8 kElemAdd[] = { 0x48, 0x83, 0x47, 0x08, 0x58 };
+        static const u8 kSrcAdd[] = { 0x48, 0x83, 0xC3, 0x70 };
+        for (u32 i = 0; i < slots; ++i) {
+            u64 p = 0;
+            if (!readq(vt + static_cast<u64>(i) * 8, p)) break;
+            if (p < text_lo || p >= text_hi) continue;
+            const u64 fn_rva = p - img.image_base;
+            if (fn_rva >= img.bytes.size()) continue;
+            const u64 seg_end = std::min<u64>(img.bytes.size(), fn_rva + 0x180);
+            bool has_elem = false, has_src = false;
+            for (u64 q = fn_rva; q + sizeof(kElemAdd) <= seg_end; ++q) {
+                if (!has_elem && std::memcmp(img.bytes.data() + q, kElemAdd, sizeof(kElemAdd)) == 0) has_elem = true;
+                if (!has_src && q + sizeof(kSrcAdd) <= seg_end &&
+                    std::memcmp(img.bytes.data() + q, kSrcAdd, sizeof(kSrcAdd)) == 0) has_src = true;
+                if (has_elem && has_src) break;
+            }
+            if (has_elem && has_src) {
+                out.set("Raknet.RbxConnRecvSlot", static_cast<u64>(i) * 8, "pattern");
+                break;
+            }
+        }
+    }
+    if (auto v = rtti.primary_vtable("?AVRtcAppConnection@Impl@RbxTransport@RBX@@")) {
+        const u64 vt = *v;
+        out.set("Raknet.RtcAppVTable", vt, "rtti");
+        if (out.has("RbxTransport.App.Send")) {
+            const u64 text_len = text_hi - text_lo;
+            for (u32 i = 0; i < 64; ++i) {
+                u64 p = 0;
+                if (!readq(vt + static_cast<u64>(i) * 8, p)) break;
+                if (p < text_lo || p >= text_hi) break;
+                const u64 fn_rva = p - img.image_base;
+                const u64 seg_end = std::min<u64>(img.bytes.size(), fn_rva + 0x100);
+                const u64 app_send = out.value("RbxTransport.App.Send");
+                bool found = false;
+                for (u64 q = fn_rva; q + 5 <= seg_end; ++q) {
+                    if (img.bytes[q] != 0xE8) continue;
+                    int32_t rel = 0;
+                    std::memcpy(&rel, img.bytes.data() + q + 1, 4);
+                    const int64_t target = static_cast<int64_t>(q) + 5 + rel;
+                    if (target == static_cast<int64_t>(app_send)) { found = true; break; }
+                }
+                if (found) {
+                    out.set("Raknet.RtcAppSendSlot", static_cast<u64>(i) * 8, "vtable-scan");
+                    break;
+                }
+                (void)text_len;
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1086,6 +1240,7 @@ OffsetsResult scan_offsets(const OffsetScanContext& ctx) {
     if (out.has("Signals.FireProximityPrompt"))
         out.set("Flags.FireProximityPrompt", out.value("Signals.FireProximityPrompt"), "alias");
     detect_rtti_values(*rtti, out);
+    detect_raknet_tables(img, *rtti, out);
     detect_method_anchor_tables(img, out);
     detect_luau_and_guards(img, out);
     detect_data_tables(img, out);
@@ -1149,6 +1304,63 @@ OffsetsResult scan_offsets(const OffsetScanContext& ctx) {
                 out.set("FastFlags.BucketHead", 8, "live-probe");
             }
 
+            // RakNet: locate the "Net Peer Send" job's RakPeer pointer and its
+            // Network::Client base-subobject member from live objects.
+            if (live.ok && ts.found && out.has("Raknet.PeerVTable")) {
+                const u64 peer_vt_va = exe.base + out.value("Raknet.PeerVTable");
+                const u64 peer_first = ctx.proc->read_or<u64>(peer_vt_va, 0);
+                auto vt_matches_peer = [&](u64 vt) {
+                    if (vt == peer_vt_va) return true;
+                    if (!ctx.proc->is_canonical_user_ptr(vt)) return false;
+                    return ctx.proc->read_or<u64>(vt, 0) == peer_first;
+                };
+                std::vector<u32> client_vts;
+                std::vector<u64> client_slot0;
+                for (const auto& cv : rtti->all_by_raw("?AVClient@Network@RBX@@")) {
+                    client_vts.push_back(cv.vtable_rva);
+                    client_slot0.push_back(ctx.proc->read_or<u64>(exe.base + cv.vtable_rva, 0));
+                }
+                for (const auto& j : ts.jobs) {
+                    if (j.name != "Net Peer Send") continue;
+                    u64 peer = 0;
+                    u32 peer_off = 0;
+                    for (u32 off = 0; off <= 0x400; off += 8) {
+                        const u64 cand = ctx.proc->read_or<u64>(j.a + off, 0);
+                        if (!ctx.proc->is_canonical_user_ptr(cand)) continue;
+                        if (vt_matches_peer(ctx.proc->read_or<u64>(cand, 0))) {
+                            peer = cand;
+                            peer_off = off;
+                            break;
+                        }
+                    }
+                    if (!peer) continue;
+                    out.set("Raknet.JobToPeerOff", peer_off, "live-probe");
+                    if (!client_vts.empty()) {
+                        for (u32 off = 0; off <= 0x4000; off += 8) {
+                            const u64 cand = ctx.proc->read_or<u64>(peer + off, 0);
+                            if (!ctx.proc->is_canonical_user_ptr(cand)) continue;
+                            const u64 vt = ctx.proc->read_or<u64>(cand, 0);
+                            size_t match = client_vts.size();
+                            if (vt >= exe.base && vt < exe.base + exe.size) {
+                                const u32 rva = static_cast<u32>(vt - exe.base);
+                                auto it = std::find(client_vts.begin(), client_vts.end(), rva);
+                                if (it != client_vts.end()) match = static_cast<size_t>(it - client_vts.begin());
+                            } else if (ctx.proc->is_canonical_user_ptr(vt)) {
+                                const u64 s0 = ctx.proc->read_or<u64>(vt, 0);
+                                for (size_t k = 0; k < client_slot0.size(); ++k)
+                                    if (client_slot0[k] && s0 == client_slot0[k]) { match = k; break; }
+                            }
+                            if (match < client_vts.size()) {
+                                out.set("Raknet.PeerClientOff", off, "live-probe");
+                                out.set("Raknet.ClientVTable", client_vts[match], "live-probe");
+                                break;
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+
             FakeDataModelInfo fdm;
             if (live.ok && find_fake_datamodel(*ctx.proc, *rtti, exe, live, ts, fdm)) {
                 out.set("Misc.FakeDatamodelPOINTER", fdm.global_rva, "live-probe");
@@ -1158,6 +1370,30 @@ OffsetsResult scan_offsets(const OffsetScanContext& ctx) {
                 out.set("Misc.Parent", fdm.parent_off, "live-probe");
                 out.set("Reflection.ClassDescriptor", out.value("Instance.ClassDescriptor"), "live-probe");
                 out.set("Reflection.ClassName", 0x8, "live-probe");
+            }
+        }
+    }
+
+    // Network::Client receive slot: RakPeer dispatches popped packets with
+    //   mov rcx, [rbx + PeerClientOff]; mov rax, [rcx]; mov rdx, rdi; mov rax, [rax + slot]; call ...
+    if (out.has("Raknet.PeerClientOff")) {
+        const SectionInfo* text = img.section(".text");
+        if (text) {
+            const u32 member = static_cast<u32>(out.value("Raknet.PeerClientOff"));
+            const u64 p0 = text->va;
+            const u64 p1 = std::min<u64>(static_cast<u64>(text->va) + text->vsize, img.bytes.size());
+            for (u64 p = p0; p + 17 <= p1; ++p) {
+                const u8* b = img.bytes.data() + p;
+                if (b[0] != 0x48 || b[1] != 0x8B || b[2] != 0x8B) continue;
+                u32 off = 0;
+                std::memcpy(&off, b + 3, 4);
+                if (off != member) continue;
+                if (b[7] != 0x48 || b[8] != 0x8B || b[9] != 0x01) continue;
+                if (b[10] != 0x48 || b[11] != 0x8B || b[12] != 0xD7) continue;
+                if (b[13] != 0x48 || b[14] != 0x8B || b[15] != 0x40) continue;
+                if (b[16] >= 0x80) continue;
+                out.set("Raknet.ClientRecvSlot", static_cast<u64>(b[16]), "pattern");
+                break;
             }
         }
     }

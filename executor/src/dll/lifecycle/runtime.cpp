@@ -10,6 +10,7 @@
 #include "../logging/logging.hpp"
 #include "../vm/lua.hpp"
 #include "../vm/api.hpp"
+#include "../networking/raknet_api.hpp"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -53,7 +54,7 @@ ULONGLONG g_postDue = 0;
 thread_local bool t_inMainDrain = false;
 
 void UpdateMtWorkFlagLocked() {
-    bool any = g_initPending || g_postPending || !g_mtJobs.empty();
+    bool any = g_initPending || g_postPending || !g_mtJobs.empty() || RakNetWantsMainThreadWork();
     g_mtWorkFlag.store(any, std::memory_order_release);
 }
 
@@ -179,6 +180,7 @@ void ClearRuntimeStateLocked(const char* reason) {
     ResetInstanceApiState();
     ResetInstanceHooks();
     ResetDrawingOverlay();
+    ResetRakNetState();
     {
         std::lock_guard<std::recursive_mutex> hl(g_helpersMutex);
         g_helpers.clear();
@@ -277,6 +279,7 @@ void RunMainThreadWork() {
                 if (ValidateScriptContext(g_lua.sc, (uint64_t)g_lua.L, g_lua.dm)) {
                     g_lua.ready = true;
                     logf("ready (generation=%u)", initGen);
+                    InitializeRakNetHooks();
                 } else {
                     logf("context changed during init generation=%u", initGen);
                     built = false;
@@ -383,12 +386,37 @@ void RunMainThreadWork() {
     }
     if (!jobs.empty()) g_mtCv.notify_all();
 
+    // 4) RakNet hook refresh + packet hook dispatch (events queued by network thread hooks).
+    try {
+        PumpRakNetHooks();
+    } catch (...) {
+        logf("raknet hook pump exception");
+    }
+    if (g_lua.ready && g_lua.L && RakNetHasPendingEvents()) {
+        try {
+            DrainRakNetEvents();
+        } catch (...) {
+            logf("raknet event drain exception");
+        }
+    }
+    {
+        std::lock_guard<std::mutex> ml(g_mtMutex);
+        UpdateMtWorkFlagLocked();
+    }
+
     t_inMainDrain = false;
 }
 
+void NotifyMainThreadWork() {
+    g_mtWorkFlag.store(true, std::memory_order_release);
+    NudgeMainThread();
+}
+
 DWORD WINAPI PumpThread(LPVOID) {
+    InitializeRakNetHooks();
     InstallMainThreadWindowHook();
     ULONGLONG lastHookCheck = GetTickCount64();
+    ULONGLONG lastRakNetPump = 0;
     ULONGLONG lastScan = 0;
     ContextSnapshot candidate;
     bool hasCandidate = false;
@@ -401,6 +429,10 @@ DWORD WINAPI PumpThread(LPVOID) {
             lastHookCheck = now;
             InstallMainThreadWindowHook();
             NudgeMainThread();
+        }
+        if (now - lastRakNetPump >= 400) {
+            lastRakNetPump = now;
+            RequestRakNetPump();
         }
         if (now - lastScan >= 120) {
             lastScan = now;
@@ -457,6 +489,7 @@ DWORD WINAPI PumpThread(LPVOID) {
                         ResetInstanceApiState();
                         ResetInstanceHooks();
                         ResetDrawingOverlay();
+                        ResetRakNetState();
                         {
                             std::lock_guard<std::recursive_mutex> hl(g_helpersMutex);
                             g_helpers.clear();

@@ -188,3 +188,24 @@ int __fastcall fn_ns_draw_set_string(void*);
 int __fastcall fn_ns_draw_measure(void*);
 int __fastcall fn_ns_draw_set_capture_excluded(void*);
 int __fastcall fn_ns_draw_is_capture_excluded(void*);
+
+// FastFlags API.
+int __fastcall fn_getfflag(void*);
+int __fastcall fn_setfflag(void*);
+int __fastcall fn_getfflagtype(void*);
+
+// RakNet API.
+int __fastcall fn_ns_raknet_init(void*);
+int __fastcall fn_raknet_send(void*);
+int __fastcall fn_raknet_receive(void*);
+int __fastcall fn_raknet_add_send_hook(void*);
+int __fastcall fn_raknet_add_receive_hook(void*);
+int __fastcall fn_raknet_remove_send_hook(void*);
+int __fastcall fn_raknet_remove_receive_hook(void*);
+int __fastcall fn_raknet_clear_send_hooks(void*);
+int __fastcall fn_raknet_clear_receive_hooks(void*);
+int __fastcall fn_raknet_get_send_hooks(void*);
+int __fastcall fn_raknet_get_receive_hooks(void*);
+int __fastcall fn_raknet_is_enabled(void*);
+int __fastcall fn_raknet_hook_all(void*);
+int __fastcall fn_raknet_get_stats(void*);

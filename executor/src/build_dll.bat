@@ -85,6 +85,8 @@ cl /nologo /std:c++17 /MD /O2 /EHsc /MP /c %INCS% ^
   "%SRC%\filesystem\fs_api.cpp" ^
   "%SRC%\crypto\crypto_api.cpp" ^
   "%SRC%\lifecycle\system_api.cpp" ^
+  "%SRC%\lifecycle\fflag_api.cpp" ^
+  "%SRC%\networking\raknet_api.cpp" ^
   "%SRC%\networking\http_api.cpp" ^
   "%SRC%\scripting\decompiler.cpp" ^
   "%SRC%\scripting\script_api.cpp" ^

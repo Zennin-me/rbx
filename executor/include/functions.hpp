@@ -309,9 +309,11 @@ namespace Functions
             const uintptr_t ChannelConfig = REBASE(0x45EB270);
             const uintptr_t Destructor = REBASE(0x45EB470);
             const uintptr_t Send = REBASE(0x45EB590);
+            const uintptr_t SendStream = REBASE(0x45EB870);
         }
         namespace Stream
         {
+            const uintptr_t Append = REBASE(0x265F2B0);
             const uintptr_t Create = REBASE(0x58ECA00);
             const uintptr_t Destroy = REBASE(0x26117A0);
         }

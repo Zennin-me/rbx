@@ -131,6 +131,107 @@ do
     __ns_set_helper("tutorial_get", tutorialGet)
 end
 
+-- RakNet packet helpers (native send/receive hooks live in raknet_api.cpp).
+do
+    local function normalizeRakNetPayload(data, priority, reliability, channel)
+        if type(data) == "table" and rawget(data, "Data") ~= nil then
+            local opts = data
+            data = opts.Data
+            if priority == nil then priority = opts.Priority end
+            if reliability == nil then reliability = opts.Reliability end
+            if channel == nil then channel = opts.OrderingChannel or opts.Channel end
+        end
+        local s
+        if type(data) == "string" then
+            s = data
+        elseif type(data) == "buffer" then
+            s = buffer.tostring(data)
+        elseif type(data) == "table" then
+            local n = #data
+            local chars = table.create(n)
+            for i = 1, n do
+                local v = data[i]
+                if type(v) ~= "number" or v % 1 ~= 0 or v < 0 or v > 255 then
+                    error("raknet.send: byte array entries must be integers from 0 through 255", 0)
+                end
+                chars[i] = string.char(v)
+            end
+            s = table.concat(chars)
+        else
+            error("raknet.send: argument 1 must be a string, a buffer, an array of bytes or a packet options table", 0)
+        end
+        if #s == 0 then error("raknet.send: the packet payload is empty", 0) end
+        if #s > 65536 then error("raknet.send: the packet payload is too large", 0) end
+        local function intArg(x, def, lo, hi, name)
+            if x == nil then x = def end
+            if type(x) ~= "number" or x % 1 ~= 0 or x < lo or x > hi then
+                error("raknet.send: " .. name .. " must be an integer from " .. tostring(lo) .. " through " .. tostring(hi), 0)
+            end
+            return x
+        end
+        priority = intArg(priority, 2, 0, 3, "priority")
+        reliability = intArg(reliability, 3, 0, 7, "reliability")
+        channel = intArg(channel, 0, 0, 31, "channel")
+        return s, priority, reliability, channel
+    end
+    __ns_set_helper("raknet_prepare_send", normalizeRakNetPayload)
+    local function makeRakNetPacket(s, priority, reliability, channel, broadcast, receipt)
+        local p = {
+            Size = #s,
+            Length = #s,
+            AsString = s,
+            AsBuffer = buffer.fromstring(s),
+            Priority = priority,
+            Reliability = reliability,
+            OrderingChannel = channel,
+            Channel = channel,
+            Broadcast = broadcast,
+            Receipt = receipt,
+        }
+        p.Data = p.AsBuffer
+        if #s > 0 then
+            local id = string.byte(s, 1)
+            p.PacketId = id
+            p.Id = id
+            p.ID = id
+            p.PacketID = id
+        end
+        local asArray = nil
+        setmetatable(p, {
+            __index = function(_, k)
+                if k == "AsArray" then
+                    if asArray == nil then
+                        asArray = table.create(#s)
+                        for i = 1, #s do asArray[i] = string.byte(s, i) end
+                    end
+                    return asArray
+                end
+                return nil
+            end,
+        })
+        return p
+    end
+    __ns_set_helper("raknet_make_packet", makeRakNetPacket)
+    local function dispatchRakNetHook(fn, pkt)
+        task.spawn(function()
+            local ok, err = xpcall(fn, debug.traceback, pkt)
+            if not ok then warn("[bewst.me] raknet hook error: " .. tostring(err)) end
+        end)
+    end
+    __ns_set_helper("raknet_dispatch", dispatchRakNetHook)
+    local function findRakNetRoots()
+        local ok, nc = pcall(function() return realGame:GetService("NetworkClient") end)
+        if not ok or typeof(nc) ~= "Instance" then return nil end
+        local rep = nil
+        local ok2, kids = pcall(function() return nc:GetChildren() end)
+        if ok2 then
+            for _, c in ipairs(kids) do rep = c; break end
+        end
+        return nc, rep
+    end
+    __ns_set_helper("raknet_net_roots", findRakNetRoots)
+end
+
 -- Script-visible game stays the real DataModel Instance. Lua dispatcher
 -- wrappers are installed by C++ into the VM's cached Instance metamethod
 -- slots so FlowVM/Luraph fingerprinting still sees the native closures, while
@@ -1796,6 +1897,28 @@ do
     tphandler = tp
     pcall(function() getgenv().tphandler = tp end)
 end
+
+-- RakNet public surface: expose both spellings and standard enum tables.
+do
+    if type(raknet) == "table" then
+        RakNet = raknet
+        raknet.enabled = true
+        raknet.priority = {
+            IMMEDIATE = 0, VERY_HIGH = 0, HIGH = 1, MEDIUM = 2, NORMAL = 2, LOW = 3,
+            IMMEDIATE_PRIORITY = 0, HIGH_PRIORITY = 1, MEDIUM_PRIORITY = 2, LOW_PRIORITY = 3,
+        }
+        raknet.reliability = {
+            UNRELIABLE = 0, UNRELIABLE_SEQUENCED = 1, RELIABLE = 2, RELIABLE_ORDERED = 3,
+            RELIABLE_SEQUENCED = 4, UNRELIABLE_WITH_ACK_RECEIPT = 5,
+            RELIABLE_WITH_ACK_RECEIPT = 6, RELIABLE_ORDERED_WITH_ACK_RECEIPT = 7,
+        }
+        for _, name in ipairs({ "add_send_hook", "remove_send_hook", "add_receive_hook", "remove_receive_hook" }) do
+            if type(raknet[name]) == "function" and getfenv()[name] == nil then
+                getfenv()[name] = raknet[name]
+            end
+        end
+    end
+end
 )NSLUA";
 
 const std::vector<std::pair<std::string, std::string>> kHelperDefs = {
@@ -2156,7 +2279,7 @@ bool EnsureEnvBuilt() {
     g_closurePool.clear();
     g_luaClosurePool.clear();
     g_ourClosures.clear();
-    if (!HarvestClosures(256)) return false;
+    if (!HarvestClosures(kFuncCount + 64)) return false;
     while (g_luaClosurePool.size() < 128) {
         int batch = (int)(std::min<size_t>(16, 128 - g_luaClosurePool.size()));
         std::vector<TValue> lr;
