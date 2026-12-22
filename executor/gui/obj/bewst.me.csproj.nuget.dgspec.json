@@ -1,15 +1,15 @@
 {
   "format": 1,
   "restore": {
-    "C:\\Users\\Zen\\Documents\\rbx-stuff\\executor\\gui\\NorthstarGui.csproj": {}
+    "C:\\Users\\Zen\\Documents\\rbx-stuff\\executor\\gui\\bewst.me.csproj": {}
   },
   "projects": {
-    "C:\\Users\\Zen\\Documents\\rbx-stuff\\executor\\gui\\NorthstarGui.csproj": {
+    "C:\\Users\\Zen\\Documents\\rbx-stuff\\executor\\gui\\bewst.me.csproj": {
       "version": "2.0.0",
       "restore": {
-        "projectUniqueName": "C:\\Users\\Zen\\Documents\\rbx-stuff\\executor\\gui\\NorthstarGui.csproj",
+        "projectUniqueName": "C:\\Users\\Zen\\Documents\\rbx-stuff\\executor\\gui\\bewst.me.csproj",
         "projectName": "bewst.me",
-        "projectPath": "C:\\Users\\Zen\\Documents\\rbx-stuff\\executor\\gui\\NorthstarGui.csproj",
+        "projectPath": "C:\\Users\\Zen\\Documents\\rbx-stuff\\executor\\gui\\bewst.me.csproj",
         "packagesPath": "C:\\Users\\Zen\\.nuget\\packages\\",
         "outputPath": "C:\\Users\\Zen\\Documents\\rbx-stuff\\executor\\gui\\obj\\",
         "projectStyle": "PackageReference",

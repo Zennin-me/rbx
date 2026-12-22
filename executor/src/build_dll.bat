@@ -8,7 +8,7 @@ set ROOT=%CD%
 popd >nul
 set SRC=%ROOT%\src\dll
 set LUAU=%ROOT%\third_party\luau
-set OBJ=%TEMP%\northstar-build\obj
+set OBJ=%TEMP%\bewst.me-build\obj
 set TPOBJ=%OBJ%\third_party
 set DLLOBJ=%OBJ%\dll
 if exist "%OBJ%" rd /s /q "%OBJ%"

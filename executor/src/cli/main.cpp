@@ -1,4 +1,4 @@
-// Northstar CLI / injector entry point.
+// bewst.me CLI / injector entry point.
 // Target profile is selected in dll/roblox/config.hpp.
 #include <Windows.h>
 #include <cstdio>

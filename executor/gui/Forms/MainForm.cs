@@ -5,9 +5,9 @@ using System.Text.Json;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
-using NorthstarGui.Services;
+using bewst.me.Services;
 
-namespace NorthstarGui.Forms;
+namespace bewst.me.Forms;
 
 public sealed class MainForm : Form
 {

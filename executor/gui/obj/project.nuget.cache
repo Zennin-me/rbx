@@ -1,8 +1,8 @@
 {
   "version": 2,
-  "dgSpecHash": "dg2GsJP6Jas=",
+  "dgSpecHash": "fgOd9HcilOo=",
   "success": true,
-  "projectFilePath": "C:\\Users\\Zen\\Documents\\rbx-stuff\\executor\\gui\\NorthstarGui.csproj",
+  "projectFilePath": "C:\\Users\\Zen\\Documents\\rbx-stuff\\executor\\gui\\bewst.me.csproj",
   "expectedPackageFiles": [
     "C:\\Users\\Zen\\.nuget\\packages\\microsoft.net.illink.tasks\\10.0.16\\microsoft.net.illink.tasks.10.0.16.nupkg.sha512",
     "C:\\Users\\Zen\\.nuget\\packages\\microsoft.web.webview2\\1.0.4402.50\\microsoft.web.webview2.1.0.4402.50.nupkg.sha512",

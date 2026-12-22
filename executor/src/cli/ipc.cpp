@@ -29,7 +29,7 @@ bool HexDecode(const std::string& h, std::string& out) {
 
 HANDLE ConnectPipe(DWORD pid, int timeoutMs) {
     wchar_t name[128];
-    swprintf(name, L"\\\\.\\pipe\\northstar_%lu", pid);
+    swprintf(name, L"\\\\.\\pipe\\bewst.me_%lu", pid);
     ULONGLONG t0 = GetTickCount64();
     for (;;) {
         HANDLE h = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);

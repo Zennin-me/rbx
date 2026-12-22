@@ -11,7 +11,7 @@ LUAU_FASTFLAGVARIABLE(LuauCallFeedback)
 
 namespace {
 
-class NorthstarEncoder : public Luau::BytecodeEncoder {
+class BewstMeEncoder : public Luau::BytecodeEncoder {
 public:
     void encode(uint32_t* data, size_t count) override {
         for (size_t i = 0; i < count;) {
@@ -26,7 +26,7 @@ public:
 
 bool CompileSource(const std::string& source, std::string& bytecode, std::string& err) {
     try {
-        NorthstarEncoder enc;
+        BewstMeEncoder enc;
         Luau::CompileOptions opts;
         opts.optimizationLevel = 1;
         opts.debugLevel = 2; // keep locals/line info while folding constants (UNC debug.getstack/getconstants)

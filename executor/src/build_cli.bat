@@ -7,7 +7,7 @@ pushd "%ROOT%" >nul
 set ROOT=%CD%
 popd >nul
 set SRC=%ROOT%\src\cli
-set OBJ=%TEMP%\northstar-build\obj\cli
+set OBJ=%TEMP%\bewst.me-build\obj\cli
 if exist "%OBJ%" rd /s /q "%OBJ%"
 mkdir "%OBJ%" "%ROOT%\bin" >nul 2>nul
 cl /nologo /std:c++17 /MD /O2 /EHsc /I"%ROOT%\include" /I"%ROOT%\src" ^

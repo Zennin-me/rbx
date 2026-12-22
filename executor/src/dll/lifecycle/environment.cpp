@@ -64,7 +64,7 @@ const char* kRegisterHelper =
     "end\n";
 
 const char* kStoreRoot =
-    "local a = table.pack(...); rawset(a[1], '__northstar_root', a[2]); return true";
+    "local a = table.pack(...); rawset(a[1], '__bewst_me_root', a[2]); return true";
 
 static const char* kBootstrap = R"NSLUA(
 local realGame = game
@@ -2093,7 +2093,7 @@ const std::vector<std::pair<std::string, std::string>> kHelperDefs = {
       "return pcall(f, table.unpack(a, 1, a.n))\n" },
     { "root_keep",
       "local a = table.pack(...)\n"
-      "local r = __northstar_root\n"
+      "local r = __bewst_me_root\n"
       "if type(r) ~= 'table' then return 0 end\n"
       "for i = 1, a.n do r[#r + 1] = a[i] end\n"
       "return #r\n" },
@@ -2113,18 +2113,18 @@ const std::vector<std::pair<std::string, std::string>> kHelperDefs = {
       "rawset(proxy, '__ns_target', target)\n"
       "return setmetatable(proxy, mt)\n" },
     { "str_b64_begin",
-      "__northstar_bstr = {}\n"
+      "__bewst_me_bstr = {}\n"
       "return 0\n" },
     { "str_b64_feed",
-      "local t = __northstar_bstr\n"
-      "if type(t) ~= 'table' then t = {}; __northstar_bstr = t end\n"
+      "local t = __bewst_me_bstr\n"
+      "if type(t) ~= 'table' then t = {}; __bewst_me_bstr = t end\n"
       "local a = table.pack(...)\n"
       "local n = #t\n"
       "for i = 1, a.n do t[n + i] = a[i] end\n"
       "return #t\n" },
     { "str_b64_finish",
-      "local t = __northstar_bstr\n"
-      "__northstar_bstr = nil\n"
+      "local t = __bewst_me_bstr\n"
+      "__bewst_me_bstr = nil\n"
       "local s = table.concat(t or {})\n"
       "local alpha = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'\n"
       "local map = {}\n"
@@ -2230,7 +2230,7 @@ bool EnsureEnvBuilt() {
     if (!RunSync("local gt = ...\n"
                  "local env = setmetatable({}, { __index = gt })\n"
                  "env._G = env\n"
-                 "rawset(gt, '__northstar_env', env)\n"
+                 "rawset(gt, '__bewst_me_env', env)\n"
                  "return env\n",
                  "=ns_env", g_lua.gt, { tvObj(g_lua.gt, TT_TABLE) }, res, err) ||
         res.empty() || res[0].tt != TT_TABLE) {

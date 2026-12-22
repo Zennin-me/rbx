@@ -352,7 +352,7 @@ void RunMainThreadWork() {
             try {
                 if (j->type == 0) {
                     std::string err;
-                    if (!RunUserScript(j->payload, "=northstar", err)) resp = "ERR " + HexEncode(err);
+                    if (!RunUserScript(j->payload, "=bewst.me", err)) resp = "ERR " + HexEncode(err);
                     else {
                         g_execCount++;
                         resp = "OK queued";
@@ -598,7 +598,7 @@ DWORD WINAPI PumpThread(LPVOID) {
 
 DWORD WINAPI IpcThread(LPVOID) {
     wchar_t pipename[128];
-    swprintf(pipename, L"\\\\.\\pipe\\northstar_%lu", GetCurrentProcessId());
+    swprintf(pipename, L"\\\\.\\pipe\\bewst.me_%lu", GetCurrentProcessId());
     g_pipeName = WideToUtf8(pipename);
     for (;;) {
         HANDLE pipe = CreateNamedPipeW(pipename, PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,

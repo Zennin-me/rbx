@@ -4,7 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace NorthstarGui.Services;
+namespace bewst.me.Services;
 
 public sealed class BridgeConfig
 {
@@ -379,11 +379,11 @@ public sealed class AppBridge
         {
             "smoke" => new HubSourceInfo("smoke", "Smoke Test", "smoke_test.lua", SmokeScript),
             "unc" => new HubSourceInfo("unc", "UNC Environment Check", "unc_check.luau",
-                ReadResource("NorthstarGui.Resources.UNC.luau") ?? throw new InvalidOperationException("Bundled UNC script is unavailable.")),
+                ReadResource("bewst.me.Resources.UNC.luau") ?? throw new InvalidOperationException("Bundled UNC script is unavailable.")),
             "sunc" => new HubSourceInfo("sunc", "sUNC Test", "sunc_check.luau",
-                ReadResource("NorthstarGui.Resources.sUNC.luau") ?? throw new InvalidOperationException("Bundled sUNC script is unavailable.")),
+                ReadResource("bewst.me.Resources.sUNC.luau") ?? throw new InvalidOperationException("Bundled sUNC script is unavailable.")),
             "myriad" => new HubSourceInfo("myriad", "Myriad Standards & Vulnerabilities", "myriad_test.luau",
-                ReadResource("NorthstarGui.Resources.Myriad.luau") ?? throw new InvalidOperationException("Bundled Myriad script is unavailable.")),
+                ReadResource("bewst.me.Resources.Myriad.luau") ?? throw new InvalidOperationException("Bundled Myriad script is unavailable.")),
             _ => throw new InvalidOperationException("Unknown hub entry: " + key),
         };
     }

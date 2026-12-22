@@ -1,4 +1,4 @@
-﻿namespace NorthstarGui;
+﻿namespace bewst.me;
 
 internal static class GeneratedProfile
 {

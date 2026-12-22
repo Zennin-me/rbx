@@ -1248,7 +1248,7 @@ bool write_executor_profile_header(const std::string& path, const OffsetsResult&
     out << "}\n\n";
     if (!missing.empty()) {
         out << "// INCOMPLETE: " << missing.size() << " required executor offsets were not resolved.\n";
-        out << "#ifndef NORTHSTAR_ALLOW_INCOMPLETE_PROFILE\n#error \"executor profile incomplete: ";
+        out << "#ifndef BEWST_ME_ALLOW_INCOMPLETE_PROFILE\n#error \"executor profile incomplete: ";
         for (size_t i = 0; i < missing.size(); ++i) out << (i ? ", " : "") << missing[i];
         out << "\"\n#endif\n\n";
     }

@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 
-namespace NorthstarGui.Services;
+namespace bewst.me.Services;
 
 public sealed record CommandResult(int ExitCode, string StdOut, string StdErr, bool TimedOut)
 {

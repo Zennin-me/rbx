@@ -13,7 +13,7 @@ Working projects for Roblox Windows 0.751.0.7511594
   The GUI chrome is C# hosting an HTML/CSS/JS interface (`gui/web/`) over a JSON
   bridge. Runtime offsets come from the generated `include/executor_profile.hpp`
   emitted by `offset-dumper`; no version-specific offsets are hand-maintained in
-  the executor. Build intermediates go to `%TEMP%\northstar-build\obj`; no `.obj`
+  the executor. Build intermediates go to `%TEMP%\bewst.me-build\obj`; no `.obj`
   files are kept in the workspace.
 * [`bootstrap.ps1`](bootstrap.ps1) / `bootstrap.bat` - bootstrapper/installer
   that builds the project and creates the bewst.me folder layout
@@ -39,7 +39,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\bootstrap.ps1
 # after a Roblox update: powershell -File .\executor\build.ps1 -RefreshProfile
 ```
 
-The bootstrapper builds into `%TEMP%\northstar-build\obj`, installs a clean
+The bootstrapper builds into `%TEMP%\bewst.me-build\obj`, installs a clean
 layout under `%LOCALAPPDATA%\bewst.me\` and `dist\bewst.me\`, copies the WebView2
 UI assets (`bin\web\`) and `WebView2Loader.dll`, and creates the
 workspace/log/script/autoexec/assets folders used by the runtime and GUI.

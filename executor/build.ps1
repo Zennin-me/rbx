@@ -37,9 +37,9 @@ if (-not $CliOnly) {
     if ($LASTEXITCODE -ne 0) { throw "DLL build failed" }
 }
 if (-not $DllOnly -and -not $SkipGui) {
-    $guiProject = Join-Path $here "gui\NorthstarGui.csproj"
+    $guiProject = Join-Path $here "gui\bewst.me.csproj"
     if (Test-Path $guiProject) {
-        $guiOut = Join-Path $env:TEMP "northstar-gui-publish"
+        $guiOut = Join-Path $env:TEMP "bewst.me-gui-publish"
         Remove-Item $guiOut -Recurse -Force -ErrorAction SilentlyContinue
         & dotnet publish $guiProject -c Release -r win-x64 --self-contained false -o $guiOut -v quiet
         if ($LASTEXITCODE -ne 0) { throw "GUI build failed" }
@@ -54,7 +54,7 @@ if (-not $DllOnly -and -not $SkipGui) {
         } else {
             throw "GUI publish did not produce web assets (web/)."
         }
-        Remove-Item (Join-Path $bin "NorthstarGui.exe") -Force -ErrorAction SilentlyContinue
+
         Write-Host "[+] built $(Join-Path $bin 'bewst.me.exe') (+ WebView2 UI assets)"
     }
 }

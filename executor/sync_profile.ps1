@@ -54,7 +54,7 @@ function Invoke-DumperFor([string]$ver) {
 
 $installed = @(Get-InstalledVersions)
 $wanted = $Version
-if (-not $wanted -and $env:NORTHSTAR_ROBLOX_VERSION) { $wanted = $env:NORTHSTAR_ROBLOX_VERSION }
+if (-not $wanted -and $env:BEWST_ME_ROBLOX_VERSION) { $wanted = $env:BEWST_ME_ROBLOX_VERSION }
 $candidates = if ($wanted) { @($wanted) } else { $installed }
 
 # Try the requested/newest versions first; regenerate their dumps if stale.
@@ -96,7 +96,7 @@ if (Test-Path $profPath) {
     if ($profText -match 'kVersion\[\]\s*=\s*L"([^"]+)"') { $folderVer = $Matches[1] }
     if ($profText -match 'kRobloxVersion\[\]\s*=\s*L"([^"]+)"') { $clientVer = $Matches[1] }
     $cs = @"
-namespace NorthstarGui;
+namespace bewst.me;
 
 internal static class GeneratedProfile
 {

@@ -1,4 +1,4 @@
-﻿// bewst.me Violation Reader - detects anti-cheat/detection artifacts for
+// bewst.me Violation Reader - detects anti-cheat/detection artifacts for
 // Roblox 0.751.0.7511594 (version-43c2aca1168645f1).
 #define NOMINMAX
 #include <Windows.h>
@@ -287,7 +287,7 @@ static std::vector<ModuleInfo> EnumModules(DWORD pid) {
         m.base = (uint64_t)me.modBaseAddr;
         m.size = (uint64_t)me.modBaseSize;
         std::wstring low = LowerW(m.name);
-        bool nameHit = low.find(L"executor") != std::wstring::npos || low.find(L"northstar") != std::wstring::npos ||
+        bool nameHit = low.find(L"executor") != std::wstring::npos || low.find(L"bewst.me") != std::wstring::npos ||
                        low.find(L"cheat") != std::wstring::npos || low.find(L"inject") != std::wstring::npos;
         bool trusted = IsTrustedModulePath(m.path);
         m.suspicious = nameHit || !trusted;
@@ -786,7 +786,7 @@ static bool RunSelftest(Report& r, bool simulateViolation, std::wstring& err) {
     if (simulateViolation) {
         WriteTextFile(logPath, "2026-01-01T00:00:00Z Info [FLog::Output] ROBLOX selftest\n"
                                "2026-01-01T00:00:01Z Warning [FLog::Output] Blocked DLL: executor.dll (simulated detection)\n"
-                               "2026-01-01T00:00:02Z Info [FLog::Output] Blocked DLL: northstar_sim.dll\n");
+                               "2026-01-01T00:00:02Z Info [FLog::Output] Blocked DLL: bewst.me_sim.dll\n");
         std::vector<uint8_t> dummy(64, 0x4D);
         std::ofstream df(fs::path(dumpPath), std::ios::binary);
         if (df) { df.write((const char*)dummy.data(), (std::streamsize)dummy.size()); df.close(); }

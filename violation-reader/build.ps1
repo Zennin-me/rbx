@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$OutDir = (Join-Path $PSScriptRoot "bin")
 )
 $ErrorActionPreference = "Stop"
@@ -13,7 +13,7 @@ if (-not (Test-Path $vcvars)) {
 if (-not (Test-Path $vcvars)) { throw "Visual Studio vcvars64.bat not found" }
 $src = Join-Path $PSScriptRoot "src\violation_reader.cpp"
 $inc = Join-Path (Split-Path $PSScriptRoot -Parent) "offset-dumper\out\version-43c2aca1168645f1"
-$objDir = Join-Path $env:TEMP "northstar-build\obj"
+$objDir = Join-Path $env:TEMP "bewst.me-build\obj"
 New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 $obj = Join-Path $objDir "violation_reader.obj"
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null

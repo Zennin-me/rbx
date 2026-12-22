@@ -2,7 +2,7 @@ $ErrorActionPreference = "Stop"
 
 $root = $PSScriptRoot
 $bin = Join-Path $root "bin"
-$objDir = Join-Path $env:TEMP "northstar-build\obj\offset-dumper"
+$objDir = Join-Path $env:TEMP "bewst.me-build\obj\offset-dumper"
 New-Item -ItemType Directory -Force -Path $bin | Out-Null
 if (Test-Path $objDir) { Remove-Item $objDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $objDir | Out-Null

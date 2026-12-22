@@ -1,4 +1,4 @@
-﻿# bewst.me Executor
+# bewst.me Executor
 
 External injector, injected Lua runtime, IPC CLI (`rbx-exec.exe`), C# WinForms
 + WebView2 liquid-glass GUI (`bewst.me.exe`), teleport queue handler, and
@@ -73,7 +73,7 @@ executor/
     blake3/                         signature hash
     zstd/                           zstd decompressor for script bytecode containers
   gui/                              C# WinForms + WebView2 liquid-glass GUI (.NET 10)
-    NorthstarGui.csproj             project namespace; publishes bewst.me.exe (+ web assets)
+    bewst.me.csproj             project namespace; publishes bewst.me.exe (+ web assets)
     Program.cs, GeneratedProfile.g.cs
     Forms/MainForm.cs               frameless shell, WebView2 host, drag/resize, JSON message pump
     Services/AppBridge.cs           file/editor/queue/violations/log/version/background bridge
@@ -107,7 +107,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\executor\build.ps1
 ```
 
 Build intermediates (`.obj`) are written under
-`%TEMP%\northstar-build\obj` (including offset-dumper and violation-reader
+`%TEMP%\bewst.me-build\obj` (including offset-dumper and violation-reader
 objects) and removed/rebuilt per build; the workspace keeps no prebuilt `.obj`
 files. Bundled Luau parser/compiler, BLAKE3, and zstd decompressor sources are
 compiled as part of `build_dll.bat`.
@@ -275,7 +275,7 @@ in WebView2, and wraps the CLI through a JSON bridge (`Services\AppBridge.cs`):
    13.5 s inject that staged module with a PoolParty IoCompletion `TP_DIRECT`
    `LoadLibraryW` payload.
 4. The DLL locates `ScriptContext` via `FakeDataModel` + vtable scan and starts
-   the pump and named-pipe `\\.\pipe\northstar_<pid>` threads.
+   the pump and named-pipe `\\.\pipe\bewst.me_<pid>` threads.
 
 The staged module name/path and section-backed `.byfron` mapping avoid the
 reader's module/thread/private-remap/patch-signature findings without changing
