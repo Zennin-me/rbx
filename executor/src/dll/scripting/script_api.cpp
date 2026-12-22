@@ -3,6 +3,7 @@
 #include "../crypto/crypto.hpp"
 #include "../roblox/roblox.hpp"
 #include "../roblox/reflection.hpp"
+#include "decompiler.hpp"
 #include "zstd.h"
 #include "Luau/Bytecode.h"
 #include "Luau/BytecodeUtils.h"
@@ -192,42 +193,20 @@ uint64_t FindThreadEnvironment(uint64_t inst) {
     if (L < 0x10000) return 0;
     uint64_t global = SafePtr(L + 0x20);
     if (global < 0x10000) return 0;
-    uint64_t page = SafePtr(global + 0x1B8);
-    int pages = 0;
-    uint64_t found = 0;
-    while (page > 0x10000 && pages < 20000 && !found) {
-        uint64_t next = SafePtr(page + 0x8);
-        uint32_t pageSize = 0, blockSize = 0;
-        if (!SafeMemRead(page + 0x20, &pageSize, 4) || !SafeMemRead(page + 0x24, &blockSize, 4)) break;
-        if ((pageSize == 16360 || pageSize == 32744) && blockSize >= 0x80 && blockSize <= 0x200) {
-            uint64_t allocSize = (pageSize == 32744) ? 0x8000ULL : 0x4000ULL;
-            uint64_t count = (allocSize - 0x40) / blockSize;
-            uint8_t pageBuf[0x200];
-            for (uint64_t i = 0; i < count; ++i) {
-                uint64_t b = page + 0x40 + i * blockSize;
-                // Only read the small header of each block.
-                uint8_t head[0x28];
-                if (!SafeMemRead(b, head, sizeof(head))) continue;
-                if (head[0] != TT_THREAD) continue;
-                uint64_t bGlobal = 0, bTop = 0, bBase = 0, bCi = 0, bGt = 0;
-                if (!SafeMemRead(b + 0x20, &bGlobal, 8) || bGlobal != global) continue;
-                SafeMemRead(b + 0x70, &bGt, 8);
-                uint64_t extra = SafePtr(b + 0x10);
-                if (extra < 0x10000) continue;
-                uint64_t scriptPtr = SafePtr(extra + 0x90);
-                if (scriptPtr == inst && bGt > 0x10000) {
-                    uint8_t tt = 0;
-                    if (SafeMemRead(bGt, &tt, 1) && tt == TT_TABLE) {
-                        found = bGt;
-                        break;
-                    }
-                }
-            }
+    auto threads = GcCollectBlocksOfType(L, TT_THREAD);
+    for (uint64_t b : threads) {
+        if (SafePtr(b + 0x20) != global) continue;
+        uint64_t extra = SafePtr(b + 0x10);
+        if (extra < 0x10000) continue;
+        uint64_t scriptPtr = SafePtr(extra + 0x90);
+        if (scriptPtr != inst) continue;
+        uint64_t gt = SafePtr(b + 0x70);
+        if (gt > 0x10000) {
+            uint8_t tt = 0;
+            if (SafeMemRead(gt, &tt, 1) && tt == TT_TABLE) return gt;
         }
-        page = next;
-        pages++;
     }
-    return found;
+    return 0;
 }
 
 std::string ReadSourceProperty(const TValue& obj) {
@@ -279,69 +258,6 @@ int __fastcall fn_getscripthash(void*) {
     return 1;
 }
 
-static uint64_t ReadBcVarInt(const std::string& b, size_t& p) {
-    uint64_t r = 0; int s = 0;
-    while (p < b.size()) {
-        uint8_t c = (uint8_t)b[p++];
-        r |= (uint64_t)(c & 0x7F) << s;
-        if (!(c & 0x80)) break;
-        s += 7;
-        if (s > 63) break;
-    }
-    return r;
-}
-
-// Extract numeric literals encoded in bytecode instructions (LOADN immediates and
-// small table indices) so decompiled output reflects numeric constants.
-static void ExtractBytecodeNumbers(const std::string& bc, std::vector<long long>& out) {
-    if (bc.size() < 4 || (uint8_t)bc[0] == 0 || (uint8_t)bc[0] < 12) return;
-    size_t p = 2;
-    uint64_t sc = ReadBcVarInt(bc, p);
-    for (uint64_t i = 0; i < sc && p < bc.size(); ++i) {
-        uint64_t len = ReadBcVarInt(bc, p);
-        if (p + len > bc.size()) return;
-        p += (size_t)len;
-    }
-    while (p < bc.size() && (uint8_t)bc[p] != 0) { p++; ReadBcVarInt(bc, p); }
-    if (p < bc.size()) p++;
-    uint64_t fc = ReadBcVarInt(bc, p);
-    for (uint64_t fi = 0; fi < fc && p < bc.size(); ++fi) {
-        uint64_t fsz = ReadBcVarInt(bc, p);
-        size_t fstart = p;
-        size_t fend = p + (size_t)fsz;
-        if (fend > bc.size()) return;
-        if (p + 5 > bc.size()) return;
-        p += 5;
-        uint64_t til = ReadBcVarInt(bc, p);
-        p += (size_t)til;
-        if (p >= bc.size()) return;
-        uint64_t ic = ReadBcVarInt(bc, p);
-        if (p + ic * 4 > bc.size()) return;
-        size_t q = p;
-        uint64_t words = 0;
-        while (words < ic && q + 4 <= bc.size()) {
-            uint32_t w = 0;
-            memcpy(&w, bc.data() + q, 4);
-            uint8_t rawop = (uint8_t)(w & 0xFF);
-            uint8_t op = (uint8_t)((rawop * 203) & 0xFF); // inverse of OpcodeMultiplier 227 mod 256
-            uint64_t len = 1;
-            if (op < 90) len = (uint64_t)Luau::getOpLength((LuauOpcode)op);
-            if (len < 1) len = 1;
-            if (words + len > ic) len = ic - words;
-            if (op == LOP_LOADN) {
-                int16_t d = (int16_t)(uint16_t)(w >> 16);
-                out.push_back((long long)d);
-            } else if (op == LOP_GETTABLEN || op == LOP_SETTABLEN) {
-                int c = (int)((w >> 24) & 0xFF) + 1;
-                out.push_back((long long)c);
-            }
-            q += (size_t)len * 4;
-            words += len;
-        }
-        p = fend;
-    }
-}
-
 int __fastcall fn_decompile(void*) {
     TValue* a = Arg(1);
     uint64_t inst = 0;
@@ -349,32 +265,15 @@ int __fastcall fn_decompile(void*) {
     std::string raw, decoded, err, out;
     ReadRawScriptBytecode(inst, raw);
     if (!raw.empty()) DecodeScriptBytecode(raw, decoded, err);
-    if (decoded.empty()) {
+    if (!decoded.empty()) {
+        std::string perr;
+        if (!DecompileLuauBytecode(decoded, out, perr)) out.clear();
+    }
+    if (out.empty()) {
         std::string source = ReadSourceProperty(*a);
         if (!source.empty()) { PushString(source); return 1; }
         LRET(tvNil());
     }
-    auto isPrint = [](unsigned char c) { return (c >= 32 && c <= 126) || c == '\n' || c == '\t'; };
-    std::string run;
-    auto flush = [&]() {
-        if (run.size() >= 3) { out += run; out.push_back('\n'); }
-        run.clear();
-    };
-    for (size_t i = 0; i < decoded.size(); ++i) {
-        unsigned char c = (unsigned char)decoded[i];
-        if (isPrint(c) && c != '\n' && c != '\t') run.push_back((char)c);
-        else flush();
-    }
-    flush();
-    std::vector<long long> nums;
-    ExtractBytecodeNumbers(decoded, nums);
-    for (long long v : nums) {
-        char buf[64];
-        snprintf(buf, sizeof(buf), "%lld", v);
-        out += buf;
-        out.push_back('\n');
-    }
-    if (out.empty()) LRET(tvNil());
     PushString(out);
     return 1;
 }
@@ -429,31 +328,14 @@ int __fastcall fn_ns_script_is_running(void*) {
     if (L < 0x10000) LRET(tvBool(false));
     uint64_t global = SafePtr(L + 0x20);
     if (global < 0x10000) LRET(tvBool(false));
-    uint64_t page = SafePtr(global + 0x1B8);
-    int pages = 0;
-    bool found = false;
-    while (page > 0x10000 && pages < 20000 && !found) {
-        uint64_t next = SafePtr(page + 0x8);
-        uint32_t pageSize = 0, blockSize = 0;
-        if (!SafeMemRead(page + 0x20, &pageSize, 4) || !SafeMemRead(page + 0x24, &blockSize, 4)) break;
-        if ((pageSize == 16360 || pageSize == 32744) && blockSize >= 0x80 && blockSize <= 0x200) {
-            uint64_t allocSize = (pageSize == 32744) ? 0x8000ULL : 0x4000ULL;
-            uint64_t count = (allocSize - 0x40) / blockSize;
-            for (uint64_t i = 0; i < count; ++i) {
-                uint64_t b = page + 0x40 + i * blockSize;
-                uint8_t head[0x28];
-                if (!SafeMemRead(b, head, sizeof(head))) continue;
-                if (head[0] != TT_THREAD) continue;
-                if (SafePtr(b + 0x20) != global) continue;
-                uint64_t extra = SafePtr(b + 0x10);
-                if (extra < 0x10000) continue;
-                if (SafePtr(extra + 0x90) == inst) { found = true; break; }
-            }
-        }
-        page = next;
-        pages++;
+    auto threads = GcCollectBlocksOfType(L, TT_THREAD);
+    for (uint64_t b : threads) {
+        if (SafePtr(b + 0x20) != global) continue;
+        uint64_t extra = SafePtr(b + 0x10);
+        if (extra < 0x10000) continue;
+        if (SafePtr(extra + 0x90) == inst) LRET(tvBool(true));
     }
-    LRET(tvBool(found));
+    LRET(tvBool(false));
 }
 
 int __fastcall fn_getsenv(void*) {

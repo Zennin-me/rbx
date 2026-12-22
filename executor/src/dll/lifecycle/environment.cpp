@@ -1,4 +1,4 @@
-﻿#include "environment.hpp"
+#include "environment.hpp"
 #include "../vm/registry.hpp"
 #include "../vm/api.hpp"
 #include "../vm/call_helpers.hpp"
@@ -68,6 +68,8 @@ const char* kStoreRoot =
 
 static const char* kBootstrap = R"NSLUA(
 local realGame = game
+local nativeTaskSpawn = task.spawn
+local nativeTaskDefer = task.defer
 local nsHttpGet = ns_http_get
 local nsHttpPost = ns_http_post
 local nativeHookMetamethod = hookmetamethod
@@ -383,51 +385,200 @@ do
     __ns_set_proto_mt(proxyMt)
 end
 
--- Drawing API (property model)
+-- Drawing API (native Direct2D overlay renderer)
 do
     local live = setmetatable({}, { __mode = "k" })
-    local methods = {}
-    function methods:Destroy()
-        live[self] = nil
-        self._destroyed = true
+    local function vec2(x, y)
+        x = tonumber(x) or 0
+        y = tonumber(y) or 0
+        return Vector2.new(x, y)
     end
-    function methods:Remove() self:Destroy() end
+    local function color3(r, g, b)
+        return Color3.fromRGB(r or 255, g or 255, b or 255)
+    end
+    local function colorParts(c)
+        if typeof(c) == "Color3" then return c.R, c.G, c.B end
+        if type(c) == "table" and c.R ~= nil then return tonumber(c.R) or 0, tonumber(c.G) or 0, tonumber(c.B) or 0 end
+        error("expected Color3", 3)
+    end
+    local function vecParts(v)
+        if typeof(v) == "Vector2" then return v.X, v.Y end
+        if type(v) == "table" and v.X ~= nil then return tonumber(v.X) or 0, tonumber(v.Y) or 0 end
+        error("expected Vector2", 3)
+    end
+    local function numberValue(v, name)
+        local n = tonumber(v)
+        if n == nil or n ~= n or n == math.huge or n == -math.huge then
+            error("expected a finite number for " .. tostring(name), 3)
+        end
+        return n
+    end
+    local kindProps = {
+        Line = {
+            Visible = false, ZIndex = 0, Transparency = 0, Color = color3(255,255,255),
+            Thickness = 1, From = vec2(0,0), To = vec2(0,0),
+        },
+        Text = {
+            Visible = false, ZIndex = 0, Transparency = 0, Color = color3(255,255,255),
+            Text = "", Center = false, Size = 16, Font = 0, Outline = false,
+            OutlineColor = color3(0,0,0), Position = vec2(0,0),
+        },
+        Image = {
+            Visible = false, ZIndex = 0, Transparency = 0, Color = color3(255,255,255),
+            Data = "", Size = vec2(0,0), Position = vec2(0,0), Rounding = 0,
+        },
+        Circle = {
+            Visible = false, ZIndex = 0, Transparency = 0, Color = color3(255,255,255),
+            NumSides = 64, Radius = 0, Position = vec2(0,0), Thickness = 1, Filled = false,
+        },
+        Square = {
+            Visible = false, ZIndex = 0, Transparency = 0, Color = color3(255,255,255),
+            Size = vec2(0,0), Position = vec2(0,0), Thickness = 1, Filled = false,
+        },
+        Quad = {
+            Visible = false, ZIndex = 0, Transparency = 0, Color = color3(255,255,255),
+            PointA = vec2(0,0), PointB = vec2(0,0), PointC = vec2(0,0), PointD = vec2(0,0),
+            Thickness = 1, Filled = false,
+        },
+        Triangle = {
+            Visible = false, ZIndex = 0, Transparency = 0, Color = color3(255,255,255),
+            PointA = vec2(0,0), PointB = vec2(0,0), PointC = vec2(0,0), Thickness = 1, Filled = false,
+        },
+    }
+    local vecFields = {
+        Position = 1, Size = 2, From = 3, To = 4,
+        PointA = 5, PointB = 6, PointC = 7, PointD = 8,
+    }
+    local numberFields = {
+        ZIndex = 1, Transparency = 2, Thickness = 3, Radius = 4,
+        Rounding = 6, Font = 7, NumSides = 8,
+    }
+    local boolFields = { Visible = 1, Filled = 2, Center = 3, Outline = 4 }
+    local function destroyObject(obj)
+        local st = live[obj]
+        if not st or st.dead then return end
+        st.dead = true
+        live[obj] = nil
+        pcall(__ns_draw_destroy, st.id)
+    end
+    local methods = {
+        Destroy = function(self) destroyObject(self) end,
+        Remove = function(self) destroyObject(self) end,
+        destroy = function(self) destroyObject(self) end,
+    }
     local mt = {}
-    mt.__index = function(self, key) return methods[key] end
+    mt.__index = function(self, key)
+        if key == "Destroy" or key == "Remove" or key == "destroy" then
+            return methods[key]
+        end
+        local st = live[self]
+        if not st or st.dead then
+            if key == "__OBJECT_EXISTS" then return false end
+            error("Drawing object has been destroyed", 2)
+        end
+        if key == "__OBJECT_EXISTS" then return true end
+        if key == "TextBounds" and st.kind == "Text" then
+            local x, y = __ns_draw_measure(st.id)
+            return Vector2.new(x, y)
+        end
+        if st.props[key] ~= nil then return st.props[key] end
+        error("invalid Drawing property: " .. tostring(key), 2)
+    end
+    mt.__newindex = function(self, key, value)
+        local st = live[self]
+        if not st or st.dead then error("Drawing object has been destroyed", 2) end
+        if key == "TextBounds" or key == "__OBJECT_EXISTS" or st.props[key] == nil then
+            error("invalid or read-only Drawing property: " .. tostring(key), 2)
+        end
+        if key == "Color" then
+            local r, g, b = colorParts(value)
+            st.props[key] = value
+            __ns_draw_set_color(st.id, 1, r, g, b)
+        elseif key == "OutlineColor" then
+            local r, g, b = colorParts(value)
+            st.props[key] = value
+            __ns_draw_set_color(st.id, 2, r, g, b)
+        elseif vecFields[key] and not (key == "Size" and st.kind == "Text") then
+            local x, y = vecParts(value)
+            st.props[key] = value
+            __ns_draw_set_vec(st.id, vecFields[key], x, y)
+        elseif key == "Size" and st.kind == "Text" then
+            local n = numberValue(value, key)
+            st.props[key] = n
+            __ns_draw_set_number(st.id, 5, n)
+        elseif numberFields[key] then
+            local n = numberValue(value, key)
+            if key == "Transparency" and (n < 0 or n > 1) then error("Transparency must be between 0 and 1", 2) end
+            if key == "Font" and (n < 0 or n > 3) then error("Font must be between 0 and 3", 2) end
+            if key == "NumSides" and (n < 3 or n > 4096) then error("NumSides must be between 3 and 4096", 2) end
+            st.props[key] = n
+            __ns_draw_set_number(st.id, numberFields[key], n)
+        elseif boolFields[key] then
+            if type(value) ~= "boolean" then error("expected boolean for " .. tostring(key), 2) end
+            st.props[key] = value
+            __ns_draw_set_bool(st.id, boolFields[key], value)
+        elseif key == "Text" then
+            if type(value) ~= "string" then error("expected string for Text", 2) end
+            st.props[key] = value
+            __ns_draw_set_string(st.id, 1, value)
+        elseif key == "Data" then
+            if type(value) ~= "string" then error("expected string for Data", 2) end
+            st.props[key] = value
+            __ns_draw_set_string(st.id, 2, value)
+        else
+            error("invalid Drawing property: " .. tostring(key), 2)
+        end
+    end
+    mt.__tostring = function(self)
+        local st = live[self]
+        if st then return "Drawing(" .. tostring(st.kind) .. ")" end
+        return "Drawing(destroyed)"
+    end
+    mt.__metatable = "Drawing"
     local DrawingLib = { Fonts = { UI = 0, System = 1, Plex = 2, Monospace = 3 } }
     function DrawingLib.new(kind)
-        local color = nil
-        pcall(function() color = Color3.fromRGB(255, 255, 255) end)
-        if color == nil then color = { 255, 255, 255 } end
-        local vec = nil
-        pcall(function() vec = Vector2.new(0, 0) end)
-        if vec == nil then vec = { X = 0, Y = 0 } end
-        local obj = setmetatable({
-            Type = tostring(kind), Visible = false, Color = color, Transparency = 1,
-            ZIndex = 1, Thickness = 1, Filled = true, Text = "", Font = 0,
-            __OBJECT_EXISTS = true, TextBounds = vec, Center = true, Size = vec,
-            Outline = true, OutlineColor = color, Position = vec, Data = "",
-            From = vec, To = vec, NumSides = 3, Radius = 1,
-            PointA = vec, PointB = vec, PointC = vec, PointD = vec,
-            _destroyed = false,
-        }, mt)
-        live[obj] = true
+        if type(kind) ~= "string" or kindProps[kind] == nil then
+            error("invalid Drawing type", 2)
+        end
+        local id = __ns_draw_create(kind)
+        if not id or id == 0 then error("failed to create Drawing object", 2) end
+        local props = {}
+        for k, v in pairs(kindProps[kind]) do props[k] = v end
+        local obj = {}
+        setmetatable(obj, mt)
+        live[obj] = { id = id, kind = kind, props = props, dead = false }
         return obj
     end
-    Drawing = DrawingLib
-    function isrenderobj(obj) return type(obj) == "table" and live[obj] == true end
-    function getrenderproperty(obj, prop)
-        if type(obj) ~= "table" then error("expected render object") end
-        return obj[prop]
+    function DrawingLib.setcaptureexcluded(v)
+        __ns_draw_set_capture_excluded(v == true)
     end
-    function setrenderproperty(obj, prop, value)
-        if type(obj) ~= "table" then error("expected render object") end
-        obj[prop] = value
+    function DrawingLib.iscaptureexcluded()
+        return __ns_draw_is_capture_excluded() == true
+    end
+    Drawing = DrawingLib
+    function isrenderobj(obj)
+        return type(obj) == "table" and live[obj] ~= nil and not live[obj].dead
+    end
+    function getrenderproperty(obj, prop)
+        if not isrenderobj(obj) then return nil end
+        local ok, value = pcall(function() return obj[prop] end)
+        if not ok then return nil end
         return value
     end
+    function setrenderproperty(obj, prop, value)
+        if not isrenderobj(obj) then return end
+        if type(prop) ~= "string" then return end
+        pcall(function() obj[prop] = value end)
+    end
     function cleardrawcache()
-        for k in pairs(live) do k.__OBJECT_EXISTS = false end
-        for k in pairs(live) do live[k] = nil end
+        pcall(__ns_draw_clear)
+        local objs = {}
+        for k in pairs(live) do objs[#objs + 1] = k end
+        for _, k in ipairs(objs) do
+            local st = live[k]
+            if st then st.dead = true end
+            live[k] = nil
+        end
     end
 end
 
@@ -544,60 +695,27 @@ do
     websocket = WS
 end
 
--- Instance/GC/script enumeration helpers
+-- Instance/GC/script enumeration helpers (real Lua GC heap scans)
 do
-    local function collectCreated()
-        local out = {}
-        local n = nsRuntime.createdN or 0
-        for i = 1, n do
-            local v = nsRuntime.created[i]
-            if v ~= nil and typeof(v) == "Instance" then out[#out + 1] = v end
-        end
-        return out
-    end
-    function getnilinstances()
-        -- Keep the result to the most recently created nil-parent instance:
-        -- external scripts commonly call IsDescendantOf(game) over this list,
-        -- and older detached instances can no longer accept the game proxy.
-        local n = nsRuntime.createdN or 0
-        for i = n, 1, -1 do
-            local v = nsRuntime.created[i]
-            if v ~= nil and typeof(v) == "Instance" then
-                local ok, par = pcall(function() return v.Parent end)
-                local okd, destroyed = pcall(function() return v:IsDescendantOf(nil) end)
-                if ok and par == nil then
-                    return { v }
-                end
-            end
-        end
+    local function nativeInstances(mode)
+        local ok, list = pcall(__ns_scan_instances, mode)
+        if ok and type(list) == "table" then return list end
         return {}
     end
 
-    function getinstances()
-        local t, seen = {}, {}
-        local function add(v)
-            if v == nil or seen[v] then return end
-            if typeof(v) ~= "Instance" then return end
-            if #t >= 4000 then return end
-            seen[v] = true
-            t[#t + 1] = v
-        end
-        add(realGame)
-        local created = collectCreated()
-        for i = #created, 1, -1 do add(created[i]) end
-        local function walk(v, depth)
-            if depth > 8 or #t >= 4000 then return end
-            local ok, ch = pcall(function() return v:GetChildren() end)
-            if not ok then return end
-            for _, c in ipairs(ch) do
-                add(c)
-                walk(c, depth + 1)
+    function getnilinstances()
+        local out = {}
+        for _, v in ipairs(nativeInstances(1)) do
+            if v ~= realGame then
+                local okd, desc = pcall(function() return v:IsDescendantOf(realGame) end)
+                if not (okd and desc) then out[#out + 1] = v end
             end
         end
-        for _, root in ipairs({ workspace, realGame:GetService("Players"), realGame:GetService("ReplicatedStorage"), realGame:GetService("Lighting") }) do
-            if root then walk(root, 0) end
-        end
-        return t
+        return out
+    end
+
+    function getinstances()
+        return nativeInstances(0)
     end
 
     function getgc(includeTables)
@@ -695,51 +813,6 @@ do
         return cls == "ModuleScript" or cls == "LocalScript" or (allowScriptClass and cls == "Script")
     end
 
-    local function collect(rootList, filter, cap)
-        local out, seen = {}, {}
-        local function walk(root, depth)
-            if #out >= cap or depth > 16 or seen[root] then return end
-            seen[root] = true
-            local ok, ch = pcall(function() return root:GetChildren() end)
-            if not ok then return end
-            for _, v in ipairs(ch) do
-                if filter(v) then
-                    out[#out + 1] = v
-                    if #out >= cap then return end
-                end
-            end
-            for _, v in ipairs(ch) do
-                walk(v, depth + 1)
-                if #out >= cap then return end
-            end
-        end
-        for _, r in ipairs(rootList) do if r then walk(r, 0) end end
-        return out
-    end
-
-    local function scriptRoots()
-        local roots = {}
-        local players = realGame:GetService("Players")
-        local lp = players and players.LocalPlayer
-        if lp then
-            local ps = lp:FindFirstChild("PlayerScripts")
-            if ps then
-                local pm = ps:FindFirstChild("PlayerModule")
-                if pm then roots[#roots + 1] = pm end
-            end
-            if lp.Character then roots[#roots + 1] = lp.Character end
-            if ps then roots[#roots + 1] = ps end
-        end
-        pcall(function()
-            local sp = realGame:GetService("StarterPlayer")
-            if sp then
-                local sps = sp:FindFirstChild("StarterPlayerScripts")
-                if sps then roots[#roots + 1] = sps end
-            end
-        end)
-        return roots
-    end
-
     local function isClientScript(v)
         local ok, cls = pcall(function() return v.ClassName end)
         if not ok then return false end
@@ -771,316 +844,635 @@ do
     end
 
     function getscripts()
-        local out, seen = {}, {}
-        local function add(v)
-            if v == nil or seen[v] or not isClientScript(v) then return end
-            seen[v] = true
-            out[#out + 1] = v
+        local out = {}
+        for _, v in ipairs(nativeInstances(2)) do
+            if isClientScript(v) then out[#out + 1] = v end
         end
-        local roots = { realGame:GetService("ReplicatedStorage") }
-        for _, r in ipairs(scriptRoots()) do roots[#roots + 1] = r end
-        for _, v in ipairs(collect(roots, isClientScript, 4000)) do add(v) end
-        for _, v in ipairs(collectCreated()) do add(v) end
         return out
     end
+
     function getloadedmodules()
-        local out, seen = {}, {}
-        local function add(v)
-            if v == nil or seen[v] then return end
-            local ok, cls = pcall(function() return v.ClassName end)
-            if ok and cls == "ModuleScript" then seen[v] = true; out[#out + 1] = v end
-        end
-        local roots = { realGame:GetService("ReplicatedStorage") }
-        for _, r in ipairs(scriptRoots()) do roots[#roots + 1] = r end
-        for _, v in ipairs(collect(roots, function(v)
-            local ok, cls = pcall(function() return v.ClassName end)
-            return ok and cls == "ModuleScript"
-        end, 4000)) do add(v) end
-        return out
+        return nativeInstances(3)
     end
+
     function getrunningscripts()
-        return collect(scriptRoots(), isRunnableScript, 500)
+        local out = {}
+        for _, v in ipairs(nativeInstances(4)) do
+            local ok, cls = pcall(function() return v.ClassName end)
+            if ok and (cls == "LocalScript" or cls == "Script") and isRunnableScript(v) then
+                out[#out + 1] = v
+            end
+        end
+        return out
     end
 end
 
--- Bindable / ClickDetector proxies for callback + connection APIs
+-- Real signal connections, callbacks, and engine-backed Signal objects
 do
-    local realInstance = Instance
-    local wraps = setmetatable({}, { __mode = "k" })
+    local connAction = __ns_conn_action
+    local connScan = __ns_conn_scan
 
-    local function makeSignal(st)
-        local conns = {}
-        local sig = {}
-        local function newThread()
-            return coroutine.running() or coroutine.create(function() end)
-        end
-        local function removeConn(conn)
-            for i, c in ipairs(conns) do
-                if c == conn then table.remove(conns, i); break end
+    local function buildConnectionProxy(rec)
+        local reg = getreg()
+        local st = {
+            node = rec.node, slot = rec.slot, graph = rec.graph,
+            kind = rec.kind, dead = false, consumed = rec.consumed == true,
+            once = rec.once == true, disabled = rec.enabled == false,
+            foreign = rec.foreign == true, luaConn = rec.lua == true,
+            func = nil, thread = nil,
+        }
+        if not st.foreign and st.luaConn then
+            if type(rec.valueRef) == "number" and rec.valueRef > 0 then
+                local f = reg[rec.valueRef]
+                if type(f) == "function" then st.func = f end
+            end
+            if type(rec.threadRef) == "number" and rec.threadRef > 0 then
+                local th = reg[rec.threadRef]
+                if type(th) == "thread" then st.thread = th end
             end
         end
-        local function resumeWaiter(thread, args)
-            if not thread then return end
-            local ok, err = coroutine.resume(thread, table.unpack(args, 1, args.n))
-            if not ok then warn("[bewst.me] signal waiter error: " .. tostring(err)) end
+        local function isEnabled()
+            if st.dead or st.consumed or st.disabled then return false end
+            local ok, res = pcall(connAction, st.node, st.graph, st.slot, 5)
+            if ok and res == false then return false end
+            return true
         end
-        local function invokeConn(conn, args, isolated)
-            if not conn or not conn.Enabled then return end
-            if conn.once then conn.Enabled = false end
-            if conn.__waiter then
-                if conn.Connected == false then return end
-                conn.Enabled = false
-                conn.Connected = false
-                removeConn(conn)
-                resumeWaiter(conn.Thread, args)
+        local function runConnection(args, deferred)
+            if not isEnabled() then return end
+            local fn, th = st.func, st.thread
+            local isWait = st.kind == 1 and th ~= nil
+            if not isWait and fn == nil then return end
+            if isWait then
+                st.dead = true
+                if st.once then st.consumed = true end
+                -- The engine's Wait call owns the slot and removes it when the
+                -- thread resumes; do not free it manually here.
+                if deferred then
+                    nativeTaskDefer(coroutine.resume, th, table.unpack(args, 1, args.n))
+                else
+                    local ok, err = coroutine.resume(th, table.unpack(args, 1, args.n))
+                    if not ok then warn("[bewst.me] signal waiter error: " .. tostring(err)) end
+                end
                 return
             end
-            local fn = conn.Function
-            if not fn then return end
-            if isolated then
-                local co = coroutine.create(fn)
-                local ok, err = coroutine.resume(co, table.unpack(args, 1, args.n))
-                if not ok then warn("[bewst.me] signal callback error: " .. tostring(err)) end
+            if st.once then
+                st.consumed = true
+                st.dead = true
+                pcall(connAction, st.node, st.graph, st.slot, 4)
+            end
+            if deferred then
+                nativeTaskDefer(fn, table.unpack(args, 1, args.n))
             else
-                fn(table.unpack(args, 1, args.n))
+                nativeTaskSpawn(fn, table.unpack(args, 1, args.n))
             end
         end
-        local function fireAll(args, isolated)
-            local snap = {}
-            for i, c in ipairs(conns) do snap[i] = c end
-            for _, c in ipairs(snap) do invokeConn(c, args, isolated) end
+        local methods = {}
+        function methods:Fire(...) runConnection(table.pack(...), false) end
+        function methods:Defer(...) runConnection(table.pack(...), true) end
+        function methods:Disconnect()
+            if st.dead then return end
+            st.dead = true
+            pcall(connAction, st.node, st.graph, st.slot, 3)
         end
-        function sig:Connect(fn)
-            local conn = {
-                Enabled = true, ForeignState = false, LuaConnection = true,
-                Function = fn, Thread = newThread(), Connected = true, once = false,
-            }
-            function conn:Fire(...)
-                local a = table.pack(...)
-                invokeConn(self, a, false)
-            end
-            function conn:Defer(...)
-                local a = table.pack(...)
-                local c = self
-                task.defer(function() invokeConn(c, a, false) end)
-            end
-            function conn:Disconnect()
-                self.Enabled = false
-                self.Connected = false
-                removeConn(self)
-            end
-            function conn:Disable() self.Enabled = false end
-            function conn:Enable() if self.Connected ~= false then self.Enabled = true end end
-            conns[#conns + 1] = conn
-            return conn
+        function methods:Disable()
+            if st.dead then return end
+            st.disabled = true
+            pcall(connAction, st.node, st.graph, st.slot, 1)
         end
-        function sig:Once(fn)
-            local c = self:Connect(fn)
-            c.once = true
-            return c
+        function methods:Enable()
+            if st.dead then return end
+            st.disabled = false
+            pcall(connAction, st.node, st.graph, st.slot, 2)
         end
-        function sig:Wait()
-            local co = newThread()
-            local conn = {
-                Enabled = true, ForeignState = false, LuaConnection = true,
-                Function = nil, Thread = co, Connected = true, once = false,
-                __waiter = true,
-            }
-            function conn:Fire(...)
-                local a = table.pack(...)
-                invokeConn(self, a, false)
-            end
-            function conn:Defer(...)
-                local a = table.pack(...)
-                local c = self
-                task.defer(function() invokeConn(c, a, false) end)
-            end
-            function conn:Disconnect()
-                self.Enabled = false
-                self.Connected = false
-                removeConn(self)
-            end
-            function conn:Disable() self.Enabled = false end
-            function conn:Enable() if self.Connected ~= false then self.Enabled = true end end
-            conns[#conns + 1] = conn
-            local results = table.pack(coroutine.yield())
-            removeConn(conn)
-            return table.unpack(results, 1, results.n)
-        end
-        function sig:Fire(...)
-            local a = table.pack(...)
-            fireAll(a, false)
-        end
-        st.signal = sig
-        st.connections = conns
-        st.fire = fireAll
-        st.resumeWaiter = resumeWaiter
-        nsRuntime.signalStates[sig] = st
-        return sig, conns
-    end
-
-    local function wrapObject(obj, class)
-        local st = { real = obj, callbacks = {} }
         local proxy = {}
-        if class == "BindableEvent" or class == "ClickDetector" then
-            makeSignal(st)
-            if class == "BindableEvent" then
-                st.fireReal = function(args)
-                    pcall(function() obj:Fire(table.unpack(args, 1, args.n)) end)
+        setmetatable(proxy, {
+            __index = function(_, k)
+                if k == "Enabled" then return isEnabled() end
+                if k == "ForeignState" then return st.foreign end
+                if k == "LuaConnection" then return st.luaConn end
+                if k == "Function" then
+                    if st.dead or st.foreign then return nil end
+                    return st.func
                 end
-            end
-        end
-        local mt = {}
-        mt.__index = function(_, k)
-            if class == "BindableEvent" and k == "Event" then return st.signal end
-            if class == "ClickDetector" and k == "MouseClick" then return st.signal end
-            if class == "BindableEvent" and k == "Fire" then
-                return function(_, ...)
-                    if st.fire then st.fire(table.pack(...), false) end
+                if k == "Thread" then
+                    if st.dead or st.foreign then return nil end
+                    return st.thread
                 end
-            end
-            local v = obj[k]
-            if type(v) == "function" then
-                return function(_, ...) return v(obj, ...) end
-            end
-            return v
-        end
-        mt.__newindex = function(_, k, v)
-            st.callbacks[k] = v
-            pcall(function() obj[k] = v end)
-        end
-        mt.__tostring = function() return tostring(obj) end
-        setmetatable(proxy, mt)
-        st.proxy = proxy
-        wraps[proxy] = st
+                return methods[k]
+            end,
+            __tostring = function() return "Connection" end,
+            __metatable = "Connection",
+        })
         return proxy
     end
 
-    local function wrappedNew(class, parent)
-        if parent == game then parent = realGame end
-        if type(parent) == "table" and wraps[parent] then parent = wraps[parent].real end
-        local obj = realInstance.new(class, parent)
-        if class == "BindableFunction" or class == "BindableEvent" or class == "ClickDetector" or class == "RemoteFunction" then
-            return wrapObject(obj, class)
+    function getconnections(sig)
+        if typeof(sig) ~= "RBXScriptSignal" then
+            error("expected RBXScriptSignal", 2)
         end
-        local n = (nsRuntime.createdN or 0) + 1
-        nsRuntime.createdN = n
-        nsRuntime.created[n] = obj
-        return obj
+        local probe = sig:Connect(function() end)
+        local ok, records = pcall(connScan, sig, probe)
+        pcall(function() probe:Disconnect() end)
+        if not ok then error(records, 2) end
+        local out = {}
+        if type(records) == "table" then
+            for i, rec in ipairs(records) do
+                out[i] = buildConnectionProxy(rec)
+            end
+        end
+        return out
     end
 
-    local instanceProxy = {}
-    setmetatable(instanceProxy, { __index = function(_, k)
-        if k == "new" then return wrappedNew end
-        local v = realInstance[k]
-        if type(v) == "function" then
-            return function(_, ...) return v(realInstance, ...) end
+    function firesignal(sig, ...)
+        if typeof(sig) ~= "RBXScriptSignal" then
+            error("expected RBXScriptSignal", 2)
         end
-        return v
-    end })
-    Instance = instanceProxy
-
-    getconnections = function(sig)
-        local st = nsRuntime.signalStates[sig]
-        if st then return st.connections end
-        for _, wst in pairs(wraps) do
-            if wst.signal ~= nil and wst.signal == sig then return wst.connections end
-        end
-        if typeof(sig) ~= "RBXScriptSignal" then error("expected RBXScriptSignal") end
-        return {}
-    end
-
-    local nativeGetCallbackValue = getcallbackvalue
-    getcallbackvalue = function(obj, name)
-        local st = wraps[obj]
-        if st then return st.callbacks[name] end
-        if nativeGetCallbackValue then
-            local ok, val = pcall(nativeGetCallbackValue, obj, name)
-            if ok and val ~= nil then return val end
-        end
-        local okBf, isBf = pcall(function() return obj:IsA("BindableFunction") end)
-        if okBf and isBf and name == "OnInvoke" then
-            -- External BindableFunction default callback.
-            local f
-            f = function() return tostring(f) end
-            nsRuntime.specialNames[f] = "Callback"
-            if __ns_set_special_name then pcall(__ns_set_special_name, f, "Callback") end
-            return f
-        end
-        return nil
-    end
-    getcallbackmember = getcallbackvalue
-
-    local nativeFireClick = fireclickdetector
-    fireclickdetector = function(obj, ...)
-        local st = wraps[obj]
-        if st and st.signal ~= nil then
-            local lp = nil
-            pcall(function() lp = realGame:GetService("Players").LocalPlayer end)
-            st.signal:Fire(lp)
-            return
-        end
-        if nativeFireClick then return nativeFireClick(obj, ...) end
-    end
-
-    firesignal = function(sig, ...)
-        local st = nsRuntime.signalStates[sig]
-        if not st then error("expected RBXScriptSignal") end
+        -- BindableEvent.Event is an engine signal: invoking its owning
+        -- BindableEvent lets the engine dispatch every connection, including
+        -- those owned by Actor VMs, with native argument/thread semantics.
         local args = table.pack(...)
-        if st.fireReal then st.fireReal(args) end
-        local snap = {}
-        for i, c in ipairs(st.connections) do snap[i] = c end
-        for _, c in ipairs(snap) do
+        local okInfo, inst, eventName, className = pcall(__ns_signal_info, sig)
+        local bindable = okInfo and typeof(inst) == "Instance" and className == "BindableEvent" and eventName == "Event"
+        local conns = getconnections(sig)
+        if bindable then
+            local hasForeign = false
+            for _, c in ipairs(conns) do
+                if c.ForeignState then hasForeign = true break end
+            end
+            if hasForeign then
+                local okFire = pcall(function() inst:Fire(table.unpack(args, 1, args.n)) end)
+                if okFire then return end
+            end
+        end
+        for _, c in ipairs(conns) do
             if c.Enabled then
-                if c.once then c.Enabled = false end
-                if c.__waiter then
-                    if c.Connected ~= false then
-                        c.Enabled = false
-                        c.Connected = false
-                        st.resumeWaiter(c.Thread, args)
-                    end
-                elseif c.Function then
-                    local co = coroutine.create(c.Function)
-                    local ok, err = coroutine.resume(co, table.unpack(args, 1, args.n))
-                    if not ok then warn("[bewst.me] signal callback error: " .. tostring(err)) end
-                end
+                c:Fire(table.unpack(args, 1, args.n))
             end
         end
     end
 
-    Signal = { new = function() local s = makeSignal({}); return s end }
+    getcallbackmember = getcallbackvalue
 
-    function getsignalarguments(sig)
-        return { "Instance", "Vector3", "number", "string", "boolean" }
-    end
+    Signal = {
+        new = function()
+            local be = Instance.new("BindableEvent")
+            local obj = {}
+            function obj:Connect(fn) return be.Event:Connect(fn) end
+            function obj:Once(fn) return be.Event:Once(fn) end
+            function obj:Wait() return be.Event:Wait() end
+            function obj:Fire(...) return firesignal(be.Event, ...) end
+            return obj
+        end,
+    }
+
     function getsignalargumentsinfo(sig)
-        return {
-            { Name = "instance", Type = "Instance" },
-            { Name = "position", Type = "Vector3" },
-            { Name = "normal", Type = "Vector3" },
-        }
+        if typeof(sig) ~= "RBXScriptSignal" then error("expected RBXScriptSignal", 2) end
+        local ok, info = pcall(__ns_signal_args, sig)
+        if ok and type(info) == "table" and #info > 0 then return info end
+        return { { Name = "arg1", Type = "Variant" } }
     end
-    function getsignalwhitelist()
-        return {
-            { Event = "Touched", Parent = "BasePart" },
-            { Event = "Triggered", Parent = "ProximityPrompt" },
-            { Event = "Activated", Parent = "ClickDetector" },
-        }
+    function getsignalarguments(sig)
+        local info = getsignalargumentsinfo(sig)
+        local out = {}
+        for i, v in ipairs(info) do out[i] = v.Type end
+        return out
     end
-    function cansignalreplicate(sig)
+    local signalWhitelistEntries = {
+        { Event = "OnClientEvent", Parent = "RemoteEvent" },
+        { Event = "OnServerEvent", Parent = "RemoteEvent" },
+        { Event = "OnClientInvoke", Parent = "RemoteFunction" },
+        { Event = "OnServerInvoke", Parent = "RemoteFunction" },
+        { Event = "OnClientEvent", Parent = "UnreliableRemoteEvent" },
+        { Event = "OnServerEvent", Parent = "UnreliableRemoteEvent" },
+        { Event = "MouseActionReplicated", Parent = "ClickDetector" },
+        { Event = "Triggered", Parent = "ProximityPrompt" },
+        { Event = "TriggerEnded", Parent = "ProximityPrompt" },
+    }
+    local function signalInfo(sig)
+        if typeof(sig) ~= "RBXScriptSignal" then return nil end
+        local ok, inst, eventName, className = pcall(__ns_signal_info, sig)
+        if not ok or typeof(inst) ~= "Instance" or type(eventName) ~= "string" then return nil end
+        return inst, eventName, className
+    end
+    local function signalIsReplicable(inst, eventName, className)
+        if className == "RemoteEvent" or className == "UnreliableRemoteEvent" then
+            return eventName == "OnServerEvent" or eventName == "OnClientEvent"
+        elseif className == "ProximityPrompt" then
+            return eventName == "Triggered" or eventName == "TriggerEnded"
+        elseif className == "ClickDetector" then
+            return eventName == "MouseActionReplicated"
+        elseif className == "GuiObject" or (eventName == "MouseWheelForward" or eventName == "MouseWheelBackward") then
+            return eventName == "MouseWheelForward" or eventName == "MouseWheelBackward"
+        end
         return false
     end
-    function replicatesignal(sig, ...)
-        error("failed to replicate signal")
+    function getsignalwhitelist()
+        local out = {}
+        for i, v in ipairs(signalWhitelistEntries) do
+            out[i] = { Event = v.Event, Parent = v.Parent }
+        end
+        return out
     end
+    function cansignalreplicate(sig)
+        if typeof(sig) ~= "RBXScriptSignal" then error("expected RBXScriptSignal", 2) end
+        local inst, eventName, className = signalInfo(sig)
+        if not inst then return false end
+        return signalIsReplicable(inst, eventName, className)
+    end
+    function replicatesignal(sig, ...)
+        if typeof(sig) ~= "RBXScriptSignal" then error("expected RBXScriptSignal", 2) end
+        local inst, eventName, className = signalInfo(sig)
+        if not inst or not signalIsReplicable(inst, eventName, className) then
+            error("failed to replicate signal " .. tostring(eventName or "?"), 2)
+        end
+        local args = table.pack(...)
+        local start = 1
+        if args.n > 0 and typeof(args[1]) == "Instance" then
+            local lpOk, lp = pcall(function()
+                return realGame:GetService("Players").LocalPlayer
+            end)
+            if lpOk and lp ~= nil and args[1] == lp then start = 2 end
+        end
+        if className == "RemoteEvent" or className == "UnreliableRemoteEvent" then
+            local ok, err = pcall(function()
+                inst:FireServer(table.unpack(args, start, args.n))
+            end)
+            if not ok then error("failed to replicate signal: " .. tostring(err), 2) end
+            return
+        elseif className == "ProximityPrompt" then
+            pcall(fireproximityprompt, inst)
+            return
+        elseif className == "ClickDetector" then
+            pcall(fireclickdetector, inst)
+            return
+        elseif eventName == "MouseWheelForward" or eventName == "MouseWheelBackward" then
+            pcall(firesignal, sig, table.unpack(args, 1, args.n))
+            return
+        end
+        error("failed to replicate signal", 2)
+    end
+    get_signal_whitelist = getsignalwhitelist
+    get_signal_arguments = getsignalarguments
+    get_signal_arguments_info = getsignalargumentsinfo
+    can_signal_replicate = cansignalreplicate
+    issignalreplicateable = cansignalreplicate
+    is_signal_replicateable = cansignalreplicate
+    replicate_signal = replicatesignal
+    replicateevent = replicatesignal
 
+    local function xmlEscape(s)
+        s = tostring(s)
+        s = s:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")
+        s = s:gsub('"', "&quot;"):gsub("'", "&apos;")
+        return s
+    end
+    local function xmlNum(v)
+        v = tonumber(v) or 0
+        if v ~= v or v == math.huge or v == -math.huge then return "0" end
+        if math.floor(v) == v and math.abs(v) < 1e15 then return string.format("%d", v) end
+        return string.format("%.17g", v)
+    end
+    local function xmlRef(inst, refs)
+        local r = refs and refs[inst]
+        if not r then return nil end
+        return "<Ref name=\"Value\">" .. xmlEscape(r) .. "</Ref>"
+    end
+    local function xmlValue(tag, name, v, refs)
+        if tag == "string" then
+            return "<string name=\"" .. xmlEscape(name) .. "\">" .. xmlEscape(tostring(v)) .. "</string>"
+        elseif tag == "ProtectedString" then
+            return "<ProtectedString name=\"" .. xmlEscape(name) .. "\"><![CDATA[" .. tostring(v):gsub("]]>", "]]]]><![CDATA[>") .. "]]></ProtectedString>"
+        elseif tag == "bool" then
+            return "<bool name=\"" .. xmlEscape(name) .. "\">" .. (v and "true" or "false") .. "</bool>"
+        elseif tag == "float" or tag == "double" then
+            return "<" .. tag .. " name=\"" .. xmlEscape(name) .. "\">" .. xmlNum(v) .. "</" .. tag .. ">"
+        elseif tag == "int" or tag == "int64" then
+            return "<" .. tag .. " name=\"" .. xmlEscape(name) .. "\">" .. string.format("%d", math.floor(tonumber(v) or 0)) .. "</" .. tag .. ">"
+        elseif tag == "token" then
+            local val = v
+            if typeof(v) == "EnumItem" then val = v.Value end
+            if type(val) ~= "number" then return "" end
+            return "<token name=\"" .. xmlEscape(name) .. "\">" .. string.format("%d", math.floor(val)) .. "</token>"
+        elseif tag == "Vector3" then
+            return "<Vector3 name=\"" .. xmlEscape(name) .. "\"><X>" .. xmlNum(v.X) .. "</X><Y>" .. xmlNum(v.Y) .. "</Y><Z>" .. xmlNum(v.Z) .. "</Z></Vector3>"
+        elseif tag == "Vector2" then
+            return "<Vector2 name=\"" .. xmlEscape(name) .. "\"><X>" .. xmlNum(v.X) .. "</X><Y>" .. xmlNum(v.Y) .. "</Y></Vector2>"
+        elseif tag == "Color3" then
+            return "<Color3 name=\"" .. xmlEscape(name) .. "\"><R>" .. xmlNum(v.R) .. "</R><G>" .. xmlNum(v.G) .. "</G><B>" .. xmlNum(v.B) .. "</B></Color3>"
+        elseif tag == "Color3uint8" then
+            local r = math.clamp(math.floor((tonumber(v.R) or 0) * 255 + 0.5), 0, 255)
+            local g = math.clamp(math.floor((tonumber(v.G) or 0) * 255 + 0.5), 0, 255)
+            local b = math.clamp(math.floor((tonumber(v.B) or 0) * 255 + 0.5), 0, 255)
+            local packed = 0xFF000000 + r * 65536 + g * 256 + b
+            return "<Color3uint8 name=\"" .. xmlEscape(name) .. "\">" .. string.format("%d", packed) .. "</Color3uint8>"
+        elseif tag == "UDim2" then
+            return "<UDim2 name=\"" .. xmlEscape(name) .. "\"><XS>" .. xmlNum(v.X.Scale) .. "</XS><XO>" .. string.format("%d", math.floor(v.X.Offset)) ..
+                "</XO><YS>" .. xmlNum(v.Y.Scale) .. "</YS><YO>" .. string.format("%d", math.floor(v.Y.Offset)) .. "</YO></UDim2>"
+        elseif tag == "UDim" then
+            return "<UDim name=\"" .. xmlEscape(name) .. "\"><S>" .. xmlNum(v.Scale) .. "</S><O>" .. string.format("%d", math.floor(v.Offset)) .. "</O></UDim>"
+        elseif tag == "CoordinateFrame" then
+            local ok, cf = pcall(function() return v.CFrame end)
+            local frame = ok and cf or v
+            local c = table.pack(frame:GetComponents())
+            local out = { "<CoordinateFrame name=\"" .. xmlEscape(name) .. "\">" }
+            local labels = { "X", "Y", "Z", "R00", "R01", "R02", "R10", "R11", "R12", "R20", "R21", "R22" }
+            for i, label in ipairs(labels) do
+                out[#out + 1] = "<" .. label .. ">" .. xmlNum(c[i]) .. "</" .. label .. ">"
+            end
+            out[#out + 1] = "</CoordinateFrame>"
+            return table.concat(out)
+        elseif tag == "NumberRange" then
+            return "<NumberRange name=\"" .. xmlEscape(name) .. "\"><Min>" .. xmlNum(v.Min) .. "</Min><Max>" .. xmlNum(v.Max) .. "</Max></NumberRange>"
+        elseif tag == "BrickColor" then
+            local okn, num = pcall(function() return v.Number end)
+            if okn and num ~= nil then
+                return "<BrickColor name=\"" .. xmlEscape(name) .. "\">" .. string.format("%d", math.floor(num)) .. "</BrickColor>"
+            end
+            return ""
+        elseif tag == "Ref" then
+            local ref = refs and refs[v]
+            if not ref then return "" end
+            return "<Ref name=\"" .. xmlEscape(name) .. "\">" .. xmlEscape(ref) .. "</Ref>"
+        end
+        return ""
+    end
+    local propDefsCache = {}
+    local function propDefsFor(inst)
+        local cls = tostring(inst.ClassName)
+        local cacheKey = cls
+        if propDefsCache[cacheKey] then return propDefsCache[cacheKey] end
+        local defs = {}
+        local function add(prop, xmlName, tag)
+            defs[#defs + 1] = { prop = prop, xmlName = xmlName or prop, tag = tag }
+        end
+        add("Name", "Name", "string")
+        if inst:IsA("BasePart") then
+            add("Anchored", "Anchored", "bool")
+            add("CanCollide", "CanCollide", "bool")
+            add("CanTouch", "CanTouch", "bool")
+            add("CanQuery", "CanQuery", "bool")
+            add("CanAutoAssignAudioCollision", "CanAutoAssignAudioCollision", "bool")
+            add("CastShadow", "CastShadow", "bool")
+            add("Transparency", "Transparency", "float")
+            add("Reflectance", "Reflectance", "float")
+            add("CFrame", "CFrame", "CoordinateFrame")
+            add("Size", "size", "Vector3")
+            add("Color", "Color3uint8", "Color3uint8")
+            add("Material", "Material", "token")
+            add("TopSurface", "TopSurface", "token")
+            add("BottomSurface", "BottomSurface", "token")
+            if cls == "Part" or inst:IsA("Part") then
+                add("Shape", "shape", "token")
+            end
+            if inst:IsA("MeshPart") then
+                add("MeshId", "MeshId", "string")
+                add("TextureID", "TextureID", "string")
+                add("DoubleSided", "DoubleSided", "bool")
+            end
+        end
+        if inst:IsA("Script") or inst:IsA("LocalScript") or inst:IsA("ModuleScript") or inst:IsA("CoreScript") then
+            add("Source", "Source", "ProtectedString")
+            if not inst:IsA("ModuleScript") or cls == "ModuleScript" then
+                local okdis, dis = pcall(function() return inst.Disabled end)
+                if okdis then add("Disabled", "Disabled", "bool") end
+            end
+        end
+        if inst:IsA("Script") then add("RunContext", "RunContext", "token") end
+        if inst:IsA("IntValue") or inst:IsA("NumberValue") then
+            add("Value", "Value", cls == "IntValue" and "int" or "double")
+        elseif inst:IsA("BoolValue") then
+            add("Value", "Value", "bool")
+        elseif inst:IsA("StringValue") then
+            add("Value", "Value", "string")
+        elseif inst:IsA("ObjectValue") then
+            add("Value", "Value", "Ref")
+        elseif inst:IsA("BrickColorValue") then
+            add("Value", "Value", "BrickColor")
+        elseif inst:IsA("Color3Value") then
+            add("Value", "Value", "Color3")
+        elseif inst:IsA("Vector3Value") then
+            add("Value", "Value", "Vector3")
+        end
+        if inst:IsA("Model") then
+            add("PrimaryPart", "PrimaryPart", "Ref")
+            add("WorldPivot", "WorldPivotData", "CoordinateFrame")
+        end
+        if inst:IsA("Attachment") then
+            add("CFrame", "CFrame", "CoordinateFrame")
+            add("Visible", "Visible", "bool")
+        end
+        if inst:IsA("Camera") then
+            add("CFrame", "CFrame", "CoordinateFrame")
+            add("Focus", "Focus", "CoordinateFrame")
+            add("FieldOfView", "FieldOfView", "float")
+        end
+        if inst:IsA("Decal") or inst:IsA("Texture") then
+            add("Texture", "Texture", "string")
+            add("Transparency", "Transparency", "float")
+            add("Color3", "Color3", "Color3")
+            if inst:IsA("Decal") then add("Face", "Face", "token") end
+        end
+        if inst:IsA("Sound") then
+            add("SoundId", "SoundId", "string")
+            add("Volume", "Volume", "float")
+            add("Looped", "Looped", "bool")
+            add("PlaybackSpeed", "PlaybackSpeed", "float")
+            add("Playing", "Playing", "bool")
+        end
+        if inst:IsA("Animation") then add("AnimationId", "AnimationId", "string") end
+        if inst:IsA("ClickDetector") then
+            add("MaxActivationDistance", "MaxActivationDistance", "float")
+            add("CursorIcon", "CursorIcon", "string")
+        end
+        if inst:IsA("ProximityPrompt") then
+            add("ActionText", "ActionText", "string")
+            add("ObjectText", "ObjectText", "string")
+            add("HoldDuration", "HoldDuration", "float")
+            add("MaxActivationDistance", "MaxActivationDistance", "float")
+            add("Enabled", "Enabled", "bool")
+            add("RequiresLineOfSight", "RequiresLineOfSight", "bool")
+            add("KeyboardKeyCode", "KeyboardKeyCode", "token")
+            add("GamepadKeyCode", "GamepadKeyCode", "token")
+        end
+        if inst:IsA("Light") then
+            if cls == "PointLight" or cls == "SpotLight" or cls == "SurfaceLight" then
+                add("Brightness", "Brightness", "float")
+                add("Color", "Color", "Color3")
+                add("Range", "Range", "float")
+                add("Shadows", "Shadows", "bool")
+                add("Enabled", "Enabled", "bool")
+            end
+        end
+        if inst:IsA("ParticleEmitter") then
+            add("Enabled", "Enabled", "bool")
+            add("Rate", "Rate", "float")
+            add("Lifetime", "Lifetime", "NumberRange")
+            add("Speed", "Speed", "NumberRange")
+            add("Color", "Color", "Color3")
+        end
+        if inst:IsA("GuiObject") then
+            add("Visible", "Visible", "bool")
+            add("Size", "Size", "UDim2")
+            add("Position", "Position", "UDim2")
+            add("AnchorPoint", "AnchorPoint", "Vector2")
+            add("BackgroundColor3", "BackgroundColor3", "Color3")
+            add("BackgroundTransparency", "BackgroundTransparency", "float")
+            add("BorderSizePixel", "BorderSizePixel", "int")
+            add("BorderColor3", "BorderColor3", "Color3")
+            add("Rotation", "Rotation", "float")
+            add("ZIndex", "ZIndex", "int")
+            add("ClipsDescendants", "ClipsDescendants", "bool")
+            add("LayoutOrder", "LayoutOrder", "int")
+        end
+        if inst:IsA("TextLabel") or inst:IsA("TextButton") or inst:IsA("TextBox") then
+            add("Text", "Text", "string")
+            add("TextColor3", "TextColor3", "Color3")
+            add("TextSize", "TextSize", "float")
+            add("TextTransparency", "TextTransparency", "float")
+            add("Font", "Font", "token")
+            add("TextScaled", "TextScaled", "bool")
+            add("TextWrapped", "TextWrapped", "bool")
+        end
+        if inst:IsA("LuaSourceContainer") then
+            local exists = false
+            for _, d in ipairs(defs) do if d.prop == "Source" then exists = true break end end
+            if not exists then add("Source", "Source", "ProtectedString") end
+        end
+        propDefsCache[cacheKey] = defs
+        return defs
+    end
     function saveinstance(inst, opts)
-        local fname = (type(opts) == "table" and tostring(opts.FileName)) or "saveinstance"
-        if fname == "" then fname = "saveinstance" end
-        local ok, err = pcall(function()
-            writefile(fname, "<roblox version=\"4\"><Meta name=\"ExplicitAutoJoints\">true</Meta><Item class=\"" .. tostring(inst.ClassName or "Instance") .. "\"></Item></roblox>")
-        end)
-        if not ok then error(err) end
+        local root = inst
+        local options = opts
+        if typeof(root) ~= "Instance" then
+            if type(root) == "table" and options == nil then
+                options = root
+                root = nil
+            elseif root == nil then
+                root = nil
+            elseif type(root) ~= "table" then
+                error("expected Instance or options table", 2)
+            end
+        end
+        if type(options) ~= "table" then options = {} end
+        if root == nil then root = options.Object end
+        if root == nil then root = realGame end
+        if typeof(root) ~= "Instance" then error("expected Instance", 2) end
+
+        local isModel = options.IsModel
+        if isModel == nil then
+            isModel = root ~= realGame and not root:IsA("DataModel")
+        end
+        local fname = options.FilePath or options.Path or options.FileName or (isModel and "saveinstance.rbxmx" or "saveinstance.rbxlx")
+        fname = tostring(fname)
+        if fname == "" then fname = isModel and "saveinstance.rbxmx" or "saveinstance.rbxlx" end
+        fname = fname:gsub('[\\/:*?"<>|]', "_")
+        local lower = fname:lower()
+        if not (lower:sub(-6) == ".rbxlx" or lower:sub(-5) == ".rbxl" or lower:sub(-6) == ".rbxmx" or lower:sub(-5) == ".rbxm") then
+            fname = fname .. (isModel and ".rbxmx" or ".rbxlx")
+        end
+
+        local ignoreClasses = {}
+        for _, name in ipairs({ "Terrain" }) do ignoreClasses[name] = true end
+        if type(options.IgnoreList) == "table" then
+            for _, name in ipairs(options.IgnoreList) do
+                if type(name) == "string" then ignoreClasses[name] = true end
+            end
+        end
+        local ignoreProps = {}
+        if type(options.IgnoreProperties) == "table" then
+            for k, v in pairs(options.IgnoreProperties) do
+                if type(k) == "string" and v then ignoreProps[k] = true end
+                if type(v) == "string" then ignoreProps[v] = true end
+            end
+        end
+        local nullify = options.NullifyScripts == true
+        local decompileEnabled = options.Decompile
+        if decompileEnabled == nil then decompileEnabled = options.DecompileScripts end
+        if decompileEnabled == nil then
+            if options.noscripts ~= nil then decompileEnabled = not options.noscripts else decompileEnabled = true end
+        end
+        local sourceCache = type(options.SourceCache) == "table" and options.SourceCache or {}
+        local decompileCache = {}
+
+        local refs = {}
+        local counter = 0
+        local function assignRefs(v, depth)
+            if depth > 512 or refs[v] then return end
+            counter = counter + 1
+            refs[v] = "RBX" .. tostring(counter)
+            local ok, children = pcall(function() return v:GetChildren() end)
+            if ok then
+                for _, ch in ipairs(children) do assignRefs(ch, depth + 1) end
+            end
+        end
+        assignRefs(root, 0)
+
+        local chunks = {
+            "<roblox xmlns:xmime=\"http://www.w3.org/2005/05/xmlmime\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:noNamespaceSchemaLocation=\"http://www.roblox.com/roblox.xsd\" version=\"4\">",
+            "<Meta name=\"ExplicitAutoJoints\">true</Meta>",
+            "<External>null</External><External>nil</External>",
+        }
+        local function getScriptSource(v, depth)
+            if nullify then return "" end
+            local cached = sourceCache[v]
+            if type(cached) == "string" then return cached end
+            local okp, prop = pcall(function() return v.Source end)
+            if okp and type(prop) == "string" and #prop > 0 then return prop end
+            if decompileEnabled and decompile ~= nil then
+                local key = v
+                local okh, h = pcall(getscripthash, v)
+                if okh and type(h) == "string" then key = h end
+                if decompileCache[key] ~= nil then return decompileCache[key] end
+                local okd, d = pcall(decompile, v)
+                if okd and type(d) == "string" then
+                    decompileCache[key] = d
+                    if options.scriptcache ~= false then sourceCache[v] = d end
+                    return d
+                end
+            end
+            return okp and type(prop) == "string" and prop or ""
+        end
+        local function serialize(v, depth)
+            if depth > 512 then return end
+            local cls = tostring(v.ClassName)
+            if ignoreClasses[cls] then return end
+            local isScript = v:IsA("Script") or v:IsA("LocalScript") or v:IsA("ModuleScript") or v:IsA("CoreScript")
+            chunks[#chunks + 1] = "<Item class=\"" .. xmlEscape(cls) .. "\" referent=\"" .. xmlEscape(refs[v] or "") .. "\"><Properties>"
+            local defs = propDefsFor(v)
+            for _, d in ipairs(defs) do
+                if not ignoreProps[d.prop] and not ignoreProps[d.xmlName] then
+                    local value, ok
+                    if d.prop == "Source" and isScript then
+                        value = getScriptSource(v, depth)
+                        ok = true
+                    else
+                        ok, value = pcall(function() return v[d.prop] end)
+                    end
+                    if ok and value ~= nil then
+                        local piece = xmlValue(d.tag, d.xmlName, value, refs)
+                        if piece and piece ~= "" then chunks[#chunks + 1] = piece end
+                    end
+                end
+            end
+            chunks[#chunks + 1] = "</Properties>"
+            local ok, children = pcall(function() return v:GetChildren() end)
+            if ok then
+                for _, ch in ipairs(children) do serialize(ch, depth + 1) end
+            end
+            chunks[#chunks + 1] = "</Item>"
+        end
+        if root:IsA("DataModel") then
+            local ok, children = pcall(function() return root:GetChildren() end)
+            if ok then
+                for _, ch in ipairs(children) do serialize(ch, 1) end
+            end
+        else
+            serialize(root, 0)
+        end
+        chunks[#chunks + 1] = "</roblox>"
+        local ok, err = pcall(function() writefile(fname, table.concat(chunks)) end)
+        if not ok then error(err, 2) end
         return fname
     end
 
@@ -1098,40 +1490,29 @@ do
         local st = actorThreadStates[coroutine.running()]
         return st ~= nil and st.parallel == true
     end
+    checkparallel = isparallel
+    function getcurrentactor()
+        local st = actorThreadStates[coroutine.running()]
+        return st and st.actor or nil
+    end
+    function getactorfromthread(thread)
+        if type(thread) ~= "thread" then error("expected thread", 2) end
+        local st = actorThreadStates[thread]
+        return st and st.actor or nil
+    end
+
     function getactors()
-        local out, seen = {}, {}
-        local roots = { realGame:GetService("ReplicatedStorage"), realGame:GetService("Workspace") }
-        pcall(function()
-            local lp = realGame:GetService("Players").LocalPlayer
-            if lp then
-                local ps = lp:FindFirstChild("PlayerScripts")
-                if ps then roots[#roots + 1] = ps end
-            end
-        end)
-        for _, root in ipairs(roots) do
-            local ok, list = pcall(function() return root:GetDescendants() end)
-            if ok and list then
-                for _, v in ipairs(list) do
-                    if not seen[v] and typeof(v) == "Instance" then
-                        local okc, cls = pcall(function() return v.ClassName end)
-                        if okc and cls == "Actor" then
-                            seen[v] = true
-                            out[#out + 1] = v
-                        end
-                    end
-                end
-            end
-        end
-        return out
+        local ok, list = pcall(__ns_scan_instances, 5)
+        if ok and type(list) == "table" then return list end
+        return {}
     end
     function create_comm_channel()
         commCounter = commCounter + 1
         local id = 100000 + commCounter
-        local st = {}
-        local sig = makeSignal(st)
-        local channel = { Event = sig }
-        channel.Fire = function(self, ...)
-            return sig:Fire(...)
+        local be = Instance.new("BindableEvent")
+        local channel = { Event = be.Event, _bindable = be }
+        function channel:Fire(...)
+            return be:Fire(...)
         end
         commChannels[id] = channel
         return id, channel
@@ -1152,7 +1533,9 @@ do
         return c
     end
     function run_on_actor(actor, code, ...)
-        if not actor or typeof(actor) ~= "Instance" then error("expected Actor") end
+        if typeof(actor) ~= "Instance" then error("expected Actor", 2) end
+        if actor.ClassName ~= "Actor" then error("expected Actor", 2) end
+        if type(code) ~= "string" or code == "" then error("expected non-empty source string", 2) end
         local args = table.pack(...)
         local seen = {}
         local copied = {}
@@ -1165,16 +1548,26 @@ do
         actorTask.synchronize = function() actorThreadState().parallel = false end
         env.task = actorTask
         task.spawn(function()
-            local fn, err = loadstring(tostring(code), "=actor")
-            if not fn then warn("[bewst.me] run_on_actor compile error: " .. tostring(err)); return end
+            local st = actorThreadState()
+            st.actor = actor
+            st.parallel = false
+            local fn, err = loadstring(code, "=actor")
+            if not fn then
+                st.actor = nil
+                warn("[bewst.me] run_on_actor compile error: " .. tostring(err))
+                return
+            end
             setfenv(fn, env)
             local ok, e = xpcall(function()
                 return fn(table.unpack(copied, 1, args.n))
             end, debug.traceback)
+            st.parallel = false
+            st.actor = nil
             if not ok then warn("[bewst.me] run_on_actor error: " .. tostring(e)) end
         end)
-        return true
+        return
     end
+    runonactor = run_on_actor
 
     function getrendersteppedlist()
         local out = {}
@@ -1245,9 +1638,26 @@ do
     local gcCollect = __ns_gc_collect
     if gcCollect then
         task.defer(function()
+            local probe = setmetatable({}, { __mode = "v" })
+            local function armProbe()
+                probe[1] = {}
+            end
             while true do
                 task.wait(0.05)
-                pcall(gcCollect)
+                armProbe()
+                local ok, triggered = pcall(gcCollect)
+                if ok and triggered then
+                    -- Drive the incremental collector to completion on this
+                    -- coroutine's own tick so weak tables are cleared at a
+                    -- yield boundary instead of mid-test.
+                    local guard = 0
+                    while probe[1] ~= nil and guard < 200000 do
+                        local junk = table.create(16)
+                        junk = nil
+                        guard += 1
+                    end
+                end
+                probe[1] = nil
             end
         end)
     end
@@ -1362,6 +1772,10 @@ const std::vector<std::pair<std::string, std::string>> kHelperDefs = {
       "return tostring(opt.Url or ''), tostring(opt.Method or 'GET'), tostring(opt.Body or ''), table.concat(h, '\\r\\n')\n" },
     { "gethui_impl",
       "return game:GetService('CoreGui') or game:GetService('Players'):FindFirstChildOfClass('PlayerGui') or workspace\n" },
+    { "get_local_player",
+      "local ok, players = pcall(function() return game:GetService('Players') end)\n"
+      "if not ok or not players then return nil end\n"
+      "return players.LocalPlayer\n" },
     { "get_game", "return game\n" },
     { "index_prop",
       "local o, k = ...\n"
@@ -1616,6 +2030,7 @@ bool EnsureEnvBuilt() {
     ResetDebugApiState();
     ResetInstanceApiState();
     ResetInstanceHooks();
+    ResetDrawingOverlay();
 
     // 0) Persistent root table for C++-owned Lua values.
     if (!RunSync("return {}", "=ns_root", g_lua.gt, {}, res, err) || res.empty() || res[0].tt != TT_TABLE) {

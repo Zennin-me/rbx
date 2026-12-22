@@ -1,6 +1,7 @@
 #include "reflection.hpp"
 #include "../vm/call_helpers.hpp"
 #include "roblox.hpp"
+#include "../logging/logging.hpp"
 #include <cstring>
 #include <vector>
 
@@ -143,31 +144,55 @@ namespace Reflection
         uintptr_t desc = 0;
         if (!GetCallbackDescriptor(instance, name, desc)) return false;
         uint8_t async = 0;
-        if (!SafeRead(desc + 0x80, &async, 1)) return false;
+        if (!SafeRead(desc + R::CallbackAsynchronous, &async, 1)) return false;
         int32_t member = 0;
         if (async) {
-            if (!SafeRead(desc + 0x88, &member, 4)) return false;
+            if (!SafeRead(desc + R::CallbackStorage, &member, 4)) return false;
         } else {
-            uintptr_t setter = SafeReadPtr(desc + 0x88);
+            uintptr_t setter = SafeReadPtr(desc + R::CallbackStorage);
             if (!setter || !SafeRead(setter + 8, &member, 4)) return false;
         }
         if (member <= 0 || member > 1048576) return false;
+        uintptr_t storageAddr = instance + (uint64_t)member;
+
+        // 0.751 callback storage wraps a type-erased function object. Follow the
+        // outer wrapper -> Lua callback wrapper -> captured LiveReference, whose
+        // packed registry references point at the callback Lua closure.
+        uintptr_t outer = SafeReadPtr(storageAddr);
+        if (outer > 0x10000) {
+            uintptr_t wrapper = SafeReadPtr(outer + 0x10);
+            if (wrapper > 0x10000) {
+                uintptr_t vf = SafeReadPtr(wrapper + 0x18);
+                uintptr_t vt = vf & ~(uintptr_t)7;
+                uintptr_t asyncVt = g_exe + R::LuaAsyncVtable;
+                uintptr_t syncVt = g_exe + R::LuaSyncVtable;
+                if (vt == asyncVt || vt == syncVt) {
+                    uintptr_t buf = SafeReadPtr(wrapper);
+                    uintptr_t live = buf > 0x10000 ? SafeReadPtr(buf + 0x10) : 0;
+                    if (live > 0x10000) {
+                        uint64_t packed = SafeReadPtr(live + 0x30);
+                        int valueRef = (int)(uint32_t)(packed >> 32);
+                        if (valueRef > 0 && ReadRegistryRef(valueRef, out)) return true;
+                    }
+                }
+            }
+        }
+
+        // Legacy layout fallback: CallbackStorage with Implementation at +0x38.
         CallbackStorage storage{};
-        if (!SafeRead(instance + (uint64_t)member, &storage, sizeof(storage))) return false;
+        if (!SafeRead(storageAddr, &storage, sizeof(storage))) return false;
         if (!storage.Implementation) return false;
         uintptr_t cb = 0, vtable = 0;
         if (!SafeRead(storage.Implementation + 8 * (async ? 3 : 1), &cb, 8)) return false;
         if (!cb) return false;
-        CallbackStorage redirect{};
-        if (!SafeRead(cb, &redirect, sizeof(redirect))) return false;
         vtable = SafeReadPtr(storage.Implementation);
         uintptr_t refObj = 0;
-        uint64_t LuaAsyncVtable = g_exe + 0x7565058;
-        uint64_t LuaSyncVtable = g_exe + 0x75650F0;
+        uint64_t LuaAsyncVtable = g_exe + R::LuaAsyncVtable;
+        uint64_t LuaSyncVtable = g_exe + R::LuaSyncVtable;
         if (async && vtable == LuaAsyncVtable) refObj = storage.Implementation + 8;
         else if (!async && vtable == LuaSyncVtable) SafeRead(storage.Implementation + 8, &refObj, 8);
         if (!refObj) return false;
-        uintptr_t live = SafeReadPtr(refObj + 0x10); // weak_ptr ref target (WeakReference+0x10)
+        uintptr_t live = SafeReadPtr(refObj + 0x10);
         if (!live) return false;
         int valueRef = 0;
         if (!SafeRead(live + 0x34, &valueRef, 4)) return false;

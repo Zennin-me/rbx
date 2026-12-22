@@ -3,6 +3,7 @@
 #include "../bytecode/compiler.hpp"
 #include "../crypto/crypto.hpp"
 #include "../roblox/roblox.hpp"
+#include "../roblox/reflection.hpp"
 #include "../lifecycle/state.hpp"
 #include "../logging/logging.hpp"
 #include <cstring>
@@ -221,20 +222,24 @@ static bool g_gcArmed = false;
 
 int __fastcall fn_ns_gc_collect(void*) {
     uint64_t L = CurL();
-    if (L < 0x10000) return 0;
+    if (L < 0x10000) LRET(tvBool(false));
     uint64_t g = 0, total = 0;
-    __try { g = rd64(L + 0x20); } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
-    if (g < 0x10000) return 0;
-    __try { total = rd64(g + 0x8); } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    __try { g = rd64(L + 0x20); } __except (EXCEPTION_EXECUTE_HANDLER) { LRET(tvBool(false)); }
+    if (g < 0x10000) LRET(tvBool(false));
+    __try { total = rd64(g + 0x8); } __except (EXCEPTION_EXECUTE_HANDLER) { LRET(tvBool(false)); }
     if (!g_gcBaseline) g_gcBaseline = total;
     uint8_t state = 0;
-    __try { state = rd8(g + 0x11); } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
-    if (state != 0) return 0;
+    __try { state = rd8(g + 0x11); } __except (EXCEPTION_EXECUTE_HANDLER) { LRET(tvBool(false)); }
+    if (state != 0) LRET(tvBool(false));
+    bool triggered = false;
     if (total >= g_gcBaseline + 0x100000ULL) {
-        __try { *(volatile uint64_t*)g = 0; } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
-        g_gcBaseline = total;
+        __try {
+            *(volatile uint64_t*)g = 0;
+            triggered = true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) { triggered = false; }
+        if (triggered) g_gcBaseline = total;
     }
-    return 0;
+    LRET(tvBool(triggered));
 }
 
 int __fastcall fn_ns_get_cclosure_name(void*) {
@@ -487,8 +492,8 @@ static bool GcPageInfo(uint64_t p, uint32_t& pageSize, uint32_t& blockSize) {
 // allgcopages list head at gs+0x1B8). Each page has a 0x40-byte header followed
 // by fixed-size blocks; GC blocks keep their GC header (tt at +0) even when
 // free (tt=0), so scanning for live type bytes yields every allocated object.
-static void ScanGcHeapRaw(uint64_t L, bool includeTables, std::vector<TValue>& out) {
-    out.clear();
+template <typename Fn>
+static void ForEachGcBlock(uint64_t L, Fn&& fn, size_t cap = 262144) {
     uint64_t gs = GcReadQword(L + 0x20);
     if (gs < 0x10000) return;
     std::unordered_set<uint64_t> seen;
@@ -509,6 +514,7 @@ static void ScanGcHeapRaw(uint64_t L, bool includeTables, std::vector<TValue>& o
         work.pop_back();
         for (int l = 0; l < 4; ++l) addPage(GcReadQword(p + (uint64_t)l * 8));
     }
+    size_t visited = 0;
     for (uint64_t p : pages) {
         uint32_t ps = 0, bs = 0;
         if (!GcPageInfo(p, ps, bs)) continue;
@@ -520,15 +526,35 @@ static void ScanGcHeapRaw(uint64_t L, bool includeTables, std::vector<TValue>& o
         for (uint64_t i = 0; i < count; ++i) {
             uint64_t block = p + 0x40 + i * (uint64_t)bs;
             uint8_t tt = GcReadByte(block);
-            if (tt == TT_FUNCTION) {
-                out.push_back(tvObj(block, TT_FUNCTION));
-            } else if (includeTables && tt == TT_TABLE) {
-                out.push_back(tvObj(block, TT_TABLE));
+            if (tt) {
+                if (!fn(block, tt)) return;
+                if (++visited >= cap) return;
             }
-            if (out.size() >= 262144) break;
         }
-        if (out.size() >= 262144) break;
     }
+}
+
+std::vector<uint64_t> GcCollectBlocksOfType(uint64_t L, uint8_t type) {
+    std::vector<uint64_t> out;
+    if (L < 0x10000) return out;
+    ForEachGcBlock(L, [&](uint64_t block, uint8_t tt) -> bool {
+        if (tt == type) out.push_back(block);
+        return out.size() < 262144;
+    });
+    return out;
+}
+
+static void ScanGcHeapRaw(uint64_t L, bool includeTables, std::vector<TValue>& out) {
+    out.clear();
+    if (L < 0x10000) return;
+    ForEachGcBlock(L, [&](uint64_t block, uint8_t tt) -> bool {
+        if (tt == TT_FUNCTION) {
+            out.push_back(tvObj(block, TT_FUNCTION));
+        } else if (includeTables && tt == TT_TABLE) {
+            out.push_back(tvObj(block, TT_TABLE));
+        }
+        return out.size() < 262144;
+    });
 }
 
 int __fastcall fn_ns_scan_gc(void*) {
@@ -564,6 +590,188 @@ int __fastcall fn_ns_scan_gc(void*) {
     }
     RestoreTopOff(mark);
     LRET(tbl);
+}
+
+static uint64_t GcSafePtr(uint64_t a) {
+    uint64_t v = 0;
+    if (a < 0x10000) return 0;
+    __try { v = *(volatile uint64_t*)a; } __except (EXCEPTION_EXECUTE_HANDLER) { v = 0; }
+    return v;
+}
+
+static uint8_t GcSafeByte(uint64_t a) {
+    uint8_t v = 0;
+    if (a < 0x10000) return 0;
+    __try { v = *(volatile uint8_t*)a; } __except (EXCEPTION_EXECUTE_HANDLER) { v = 0; }
+    return v;
+}
+
+static std::string GcInstanceClassName(uint64_t inst) {
+    uint64_t cls = Reflection::SafeReadPtr(inst + Instance::ClassDescriptor);
+    if (!cls) return "";
+    uint64_t nameObj = Reflection::SafeReadPtr(cls + 0x8);
+    if (!nameObj) return "";
+    return Reflection::ReadNativeString(nameObj);
+}
+
+static bool IsKnownScriptClass(const std::string& cls) {
+    return cls == "LocalScript" || cls == "ModuleScript" || cls == "Script";
+}
+
+static bool IsLoadedModuleRaw(uint64_t inst) {
+    if (inst < 0x10000) return false;
+    uint64_t owner = GcSafePtr(inst + R::ModuleGlobalState);
+    if ((owner & ~7ULL) != 0) {
+        if (GcSafeByte(inst + R::ModuleState) == 3) return true;
+    }
+    uint64_t addr = GcSafePtr(inst + R::ModuleSharedStates) & ~7ULL;
+    if (!addr) return false;
+    uint64_t sentinel = GcSafePtr(addr + 0x8);
+    uint64_t count = GcSafePtr(addr + 0x10);
+    if (!sentinel || count > 1048576ULL) return false;
+    uint64_t node = GcSafePtr(sentinel);
+    for (uint64_t i = 0; i < count && node && node != sentinel; ++i) {
+        if (GcSafePtr(node + 0x10) && GcSafeByte(node + 0x18) == 3) return true;
+        node = GcSafePtr(node);
+    }
+    return false;
+}
+
+static void GcScanInstancesRaw(uint64_t L, int mode, std::vector<TValue>& out) {
+    out.clear();
+    if (L < 0x10000) return;
+    std::unordered_set<uint64_t> runningScripts;
+    if (mode == 4) {
+        auto threads = GcCollectBlocksOfType(L, TT_THREAD);
+        for (uint64_t th : threads) {
+            uint64_t extra = GcSafePtr(th + R::L_Extra);
+            if (extra < 0x10000) continue;
+            uint64_t script = GcSafePtr(extra + R::ExtraSpaceSourcePtr);
+            if (script > 0x10000) runningScripts.insert(script);
+        }
+        if (runningScripts.empty()) return;
+    }
+    auto blocks = GcCollectBlocksOfType(L, TT_USERDATA);
+    std::unordered_set<uint64_t> seen;
+    seen.reserve(blocks.size());
+    for (uint64_t block : blocks) {
+        TValue tv = tvObj(block, TT_USERDATA);
+        uint64_t inst = 0;
+        if (!TryGetInstance(tv, inst) || !inst) continue;
+        if (!seen.insert(inst).second) continue;
+        std::string cls;
+        if (mode == 2) {
+            cls = GcInstanceClassName(inst);
+            if (!IsKnownScriptClass(cls)) continue;
+        } else if (mode == 3) {
+            cls = GcInstanceClassName(inst);
+            if (cls != "ModuleScript" || !IsLoadedModuleRaw(inst)) continue;
+        } else if (mode == 4) {
+            if (!runningScripts.count(inst)) continue;
+            cls = GcInstanceClassName(inst);
+            if (!IsKnownScriptClass(cls)) continue;
+        } else if (mode == 5) {
+            cls = GcInstanceClassName(inst);
+            if (cls != "Actor") continue;
+        } else if (mode == 1) {
+            if (GcSafePtr(inst + R::ParentOff) != 0) continue;
+        }
+        out.push_back(tv);
+    }
+}
+
+static bool PushBatchedTable(const std::vector<TValue>& vals) {
+    uint64_t L = CurL();
+    std::vector<TValue> rr;
+    if (!CallHelper("list_build", { tvNum(0) }, rr) || rr.empty() || rr[0].tt != TT_TABLE) return false;
+    TValue tbl = rr[0];
+    size_t mark = TopOff();
+    PushTV(tbl);
+    EnsureLuaStack(L, 260);
+    const size_t kBatch = 200;
+    for (size_t off = 0; off < vals.size(); off += kBatch) {
+        size_t n = (std::min)(kBatch, vals.size() - off);
+        std::vector<TValue> args;
+        args.reserve(n + 2);
+        args.push_back(tbl);
+        args.push_back(tvNum((double)n));
+        for (size_t i = 0; i < n; ++i) args.push_back(vals[off + i]);
+        std::vector<TValue> ar;
+        if (!CallHelper("list_append", args, ar)) break;
+    }
+    RestoreTopOff(mark);
+    PushTV(tbl);
+    return true;
+}
+
+int __fastcall fn_ns_scan_instances(void*) {
+    int mode = 0;
+    if (TValue* ma = Arg(1)) {
+        if (ma->tt == TT_NUMBER) { double d = 0; memcpy(&d, &ma->val, 8); mode = (int)d; }
+    }
+    uint64_t L = CurL();
+    if (L < 0x10000) LRET(tvNil());
+    std::vector<TValue> vals;
+    vals.reserve(1024);
+    GcScanInstancesRaw(L, mode, vals);
+    if (!PushBatchedTable(vals)) LRET(tvNil());
+    return 1;
+}
+
+static uint64_t GcFindInstanceUserdataBlock(uint64_t L, uint64_t instPtr) {
+    auto blocks = GcCollectBlocksOfType(L, TT_USERDATA);
+    for (uint64_t block : blocks) {
+        TValue tv = tvObj(block, TT_USERDATA);
+        uint64_t inst = 0;
+        if (TryGetInstance(tv, inst) && inst == instPtr) return block;
+    }
+    return 0;
+}
+
+int __fastcall fn_getcallingscript(void*) {
+    uint64_t L = CurL();
+    if (L < 0x10000) LRET(tvNil());
+    uint64_t baseCi = GcSafePtr(L + R::L_BaseCi);
+    uint64_t ci = GcSafePtr(L + R::L_Ci);
+    if (baseCi > 0x10000 && ci >= baseCi && ((ci - baseCi) / R::Ci_Size) < 2048) {
+        size_t mark = TopOff();
+        PushString("script");
+        TValue key = *(TValue*)(LTop() - 16);
+        for (uint64_t f = ci; f >= baseCi; f -= R::Ci_Size) {
+            uint64_t fslot = GcSafePtr(f + R::Ci_Func);
+            if (fslot > 0x10000) {
+                TValue fv = *(TValue*)fslot;
+                if (fv.tt == TT_FUNCTION && fv.val > 0x10000 && rd8(fv.val + R::Closure_IsC) == 0) {
+                    uint64_t env = rd64(fv.val + R::Closure_Env);
+                    if (env > 0x10000) {
+                        std::vector<TValue> rr;
+                        if (CallHelper("rawget_key", { tvObj(env, TT_TABLE), key }, rr) && !rr.empty() &&
+                            rr[0].tt == TT_USERDATA) {
+                            uint64_t inst = 0;
+                            if (TryGetInstance(rr[0], inst) && inst) {
+                                RestoreTopOff(mark);
+                                LRET(rr[0]);
+                            }
+                        }
+                    }
+                }
+            }
+            if (f == baseCi) break;
+        }
+        RestoreTopOff(mark);
+    }
+    uint64_t extra = GcSafePtr(L + R::L_Extra);
+    if (extra > 0x10000) {
+        uint64_t script = GcSafePtr(extra + R::ExtraSpaceSourcePtr);
+        if (script > 0x10000) {
+            std::string cls = GcInstanceClassName(script);
+            if (IsKnownScriptClass(cls)) {
+                uint64_t block = GcFindInstanceUserdataBlock(L, script);
+                if (block) LRET(tvObj(block, TT_USERDATA));
+            }
+        }
+    }
+    LRET(tvNil());
 }
 
 int __fastcall fn_getfunctionhash(void*) {

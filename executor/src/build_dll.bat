@@ -78,11 +78,15 @@ cl /nologo /std:c++17 /MD /O2 /EHsc /MP /c %INCS% ^
   "%SRC%\roblox\reflection.cpp" ^
   "%SRC%\scripting\debug_api.cpp" ^
   "%SRC%\roblox\instance_api.cpp" ^
+  "%SRC%\roblox\signals_api.cpp" ^
+  "%SRC%\roblox\drawing_overlay.cpp" ^
+  "%SRC%\roblox\drawing_api.cpp" ^
   "%SRC%\scripting\core_api.cpp" ^
   "%SRC%\filesystem\fs_api.cpp" ^
   "%SRC%\crypto\crypto_api.cpp" ^
   "%SRC%\lifecycle\system_api.cpp" ^
   "%SRC%\networking\http_api.cpp" ^
+  "%SRC%\scripting\decompiler.cpp" ^
   "%SRC%\scripting\script_api.cpp" ^
   "%SRC%\vm\registry.cpp" ^
   "%SRC%\lifecycle\state.cpp" ^

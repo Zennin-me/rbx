@@ -178,6 +178,7 @@ void ClearRuntimeStateLocked(const char* reason) {
     ResetDebugApiState();
     ResetInstanceApiState();
     ResetInstanceHooks();
+    ResetDrawingOverlay();
     {
         std::lock_guard<std::recursive_mutex> hl(g_helpersMutex);
         g_helpers.clear();
@@ -455,6 +456,7 @@ DWORD WINAPI PumpThread(LPVOID) {
                         ResetDebugApiState();
                         ResetInstanceApiState();
                         ResetInstanceHooks();
+                        ResetDrawingOverlay();
                         {
                             std::lock_guard<std::recursive_mutex> hl(g_helpersMutex);
                             g_helpers.clear();
