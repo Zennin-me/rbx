@@ -5,12 +5,48 @@
 #include "reflection.hpp"
 #include <algorithm>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 using namespace RBXVM;
 
 namespace {
+
+std::mutex g_connDisableMutex;
+std::unordered_map<uint64_t, uint64_t> g_disabledWaitInvoke; // connection node -> original invoke fn
+
+void __fastcall DisabledWaitInvoke(void*, void*) {}
+
+bool DisconnectSignalNode(uint64_t node) {
+    uint64_t tmp = node;
+    typedef void(__fastcall* SignalDisconnect_t)(uint64_t*);
+    bool ok = false;
+    __try {
+        ((SignalDisconnect_t)(g_exe + 0x4FA6930))(&tmp);
+        ok = true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = false;
+    }
+    return ok;
+}
+
+} // namespace
+
+void ResetSignalsApiState() {
+    std::lock_guard<std::mutex> lk(g_connDisableMutex);
+    g_disabledWaitInvoke.clear();
+}
+
+namespace {
+
+static uint32_t SafeRd32(uint64_t addr) {
+    uint32_t v = 0;
+    if (addr < 0x10000) return 0;
+    __try { v = *(volatile uint32_t*)addr; } __except (EXCEPTION_EXECUTE_HANDLER) { v = 0; }
+    return v;
+}
 
 bool SigReadByte(uint64_t addr, uint8_t& out) {
     out = 0;
@@ -141,6 +177,12 @@ int __fastcall fn_ns_conn_scan(void*) {
     TValue kConsumed = PushKeyTValue("consumed");
     TValue kThreadRef = PushKeyTValue("threadRef");
     TValue kValueRef = PushKeyTValue("valueRef");
+    TValue kVtable = PushKeyTValue("vtable");
+    TValue kVtableOff = PushKeyTValue("vtableOff");
+    TValue kLiveRef = PushKeyTValue("liveRef");
+    TValue kOwner = PushKeyTValue("owner");
+    TValue kOwnerGlobal = PushKeyTValue("ownerGlobal");
+    TValue kCurGlobal = PushKeyTValue("curGlobal");
 
     std::vector<TValue> records;
     std::vector<TValue> recArgs;
@@ -169,7 +211,7 @@ int __fastcall fn_ns_conn_scan(void*) {
             if (isLua) liveRef = SafeRd64(slot + R::SlotCallbackRef);
             else if (isWait) liveRef = SafeRd64(slot + R::SlotWaitingThread);
             uint32_t threadRef = 0, valueRef = 0;
-            uint64_t threadState = 0;
+            uint64_t threadState = 0, tgVal = 0;
             bool luaConn = false;
             bool foreign = true;
             if (liveRef > 0x10000) {
@@ -178,9 +220,15 @@ int __fastcall fn_ns_conn_scan(void*) {
                 threadRef = (uint32_t)(packed & 0xFFFFFFFFULL);
                 valueRef = (uint32_t)(packed >> 32);
                 if (threadState > 0x10000) {
-                    uint64_t tg = SafeRd64(threadState + 0x20);
+                    tgVal = SafeRd64(threadState + 0x20);
                     luaConn = (isLua || isWait);
-                    foreign = !(tg > 0x10000 && curGlobal > 0x10000 && tg == curGlobal);
+                    foreign = !(tgVal > 0x10000 && curGlobal > 0x10000 && tgVal == curGlobal);
+                }
+            } else if (!isWait) {
+                uint64_t tr = SafeRd64(slot + R::SlotThreadRef);
+                if (tr > 0x10000) {
+                    threadState = SafeRd64(tr + 0x28);
+                    if (threadState > 0x10000) tgVal = SafeRd64(threadState + 0x20);
                 }
             }
             // Wait slots use a different layout (the parked-wait flag occupies
@@ -202,6 +250,12 @@ int __fastcall fn_ns_conn_scan(void*) {
                 kConsumed, tvBool(consumed != 0),
                 kThreadRef, tvNum((double)threadRef),
                 kValueRef, tvNum((double)valueRef),
+                kVtable, tvNum((double)vtable),
+                kVtableOff, tvNum((double)(vtable - g_exe)),
+                kLiveRef, tvNum((double)liveRef),
+                kOwner, tvNum((double)threadState),
+                kOwnerGlobal, tvNum((double)tgVal),
+                kCurGlobal, tvNum((double)curGlobal),
             };
             std::vector<TValue> rr;
             if (CallHelper("table_build", kv, rr) && !rr.empty() && rr[0].tt == TT_TABLE) {
@@ -224,6 +278,96 @@ int __fastcall fn_ns_conn_scan(void*) {
     RestoreTopOff(baseMark);
     PushTV(table);
     return 1;
+}
+
+struct EngineVariant {
+    void* type;
+    void* operations;
+    uint8_t data[0x40];
+};
+static_assert(sizeof(EngineVariant) == 0x50, "EngineVariant layout");
+
+static bool CallCastArgsRaw(uint64_t fnAddr, uint64_t L, int idx, void* variant) {
+    __try {
+        typedef uintptr_t(__fastcall* CastArgs_t)(void*, int, void*, bool, int);
+        ((CastArgs_t)fnAddr)((void*)L, idx, variant, true, 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+static bool CallRaiseEventRaw(uint64_t fnAddr, uint64_t owning, uint64_t desc, void* variants, void* options) {
+    __try {
+        typedef void(__fastcall* RaiseEvent_t)(void*, void*, void*, void*);
+        ((RaiseEvent_t)fnAddr)((void*)owning, (void*)desc, variants, options);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+int __fastcall fn_ns_replicate_signal(void*) {
+    TValue* sigArg = Arg(1);
+    uint64_t binding = 0;
+    if (!SignalUdataInfo(sigArg, binding)) return RaiseLuaError("expected RBXScriptSignal");
+    uint64_t desc = SafeRd64(binding);
+    uint64_t owning = SafeRd64(binding + R::RemoteEventOwningInstance);
+    if (desc < 0x10000 || owning < 0x10000) return RaiseLuaError("signal cannot be replicated");
+    std::string cls = InstanceClassName(owning);
+    if (cls == "Workspace" || cls == "DataModel") return RaiseLuaError("signal cannot be replicated");
+
+    uint64_t sigBegin = SafeRd64(desc + R::RemoteEventSignature);
+    uint64_t sigEnd = SafeRd64(desc + R::RemoteEventSignature + 8);
+    size_t paramCount = 0;
+    if (sigBegin > 0x10000 && sigEnd >= sigBegin && ((sigEnd - sigBegin) % R::RemoteEventSignatureStride) == 0) {
+        paramCount = (size_t)((sigEnd - sigBegin) / R::RemoteEventSignatureStride);
+        if (paramCount > 64) paramCount = 64;
+    }
+
+    std::vector<EngineVariant> variants(paramCount);
+    uint64_t L = CurL();
+    uint64_t castFn = g_exe + R::CastArgs;
+    for (size_t i = 0; i < paramCount; ++i) {
+        uint64_t param = sigBegin + (uint64_t)i * R::RemoteEventSignatureStride;
+        uint64_t typePtr = SafeRd64(param + R::RemoteEventSignatureTypeOffset);
+        int typeId = typePtr > 0x10000 ? (int)SafeRd32(typePtr + 0x30) : 0;
+        EngineVariant& v = variants[i];
+        memset(&v, 0, sizeof(v));
+        bool castOk = CallCastArgsRaw(castFn, L, (int)(i + 2), &v);
+        int gotId = 0;
+        if (v.type > (void*)0x10000) gotId = (int)SafeRd32((uint64_t)v.type + 0x30);
+        if (!castOk || !v.type || gotId != typeId) {
+            if (typePtr > 0x10000) {
+                double d = 0;
+                TValue* tv = Arg((int)(i + 2));
+                if (tv && tv->tt == TT_NUMBER) memcpy(&d, &tv->val, 8);
+                else if (tv && tv->tt == TT_BOOL) d = (uint32_t)tv->val ? 1.0 : 0.0;
+                v.type = (void*)typePtr;
+                if (typeId == 2) {
+                    int32_t n = (int32_t)d;
+                    memcpy(v.data, &n, 4);
+                } else if (typeId == 3) {
+                    int64_t n = (int64_t)d;
+                    memcpy(v.data, &n, 8);
+                } else if (typeId == 4) {
+                    float f = (float)d;
+                    memcpy(v.data, &f, 4);
+                }
+            }
+        }
+    }
+
+    uint64_t vtable = SafeRd64(owning);
+    uint64_t raiseFn = vtable > 0x10000 ? SafeRd64(vtable + R::RaiseEventVftSlot) : 0;
+    if (!raiseFn) return RaiseLuaError("signal cannot be replicated");
+    struct TargetOptions {
+        const void* target;
+        int32_t isExcludeTarget;
+    } options{nullptr, 0};
+    bool fired = CallRaiseEventRaw(raiseFn, owning, desc, &variants, &options);
+    if (!fired) return RaiseLuaError("signal cannot be replicated");
+    return 0;
 }
 
 int __fastcall fn_ns_signal_args(void*) {
@@ -294,8 +438,13 @@ int __fastcall fn_ns_conn_action(void*) {
         if (action == 5) LRET(tvBool(false));
         LRET(tvBool(false));
     }
+    bool isWait = SafeRd64(slot) == g_exe + R::SlotVtableWait;
     if (action == 5) {
-        if (SafeRd64(slot) == g_exe + R::SlotVtableWait) {
+        {
+            std::lock_guard<std::mutex> lk(g_connDisableMutex);
+            if (g_disabledWaitInvoke.find(node) != g_disabledWaitInvoke.end()) LRET(tvBool(false));
+        }
+        if (isWait) {
             uint64_t liveRef = SafeRd64(slot + R::SlotWaitingThread);
             LRET(tvBool(liveRef > 0x10000));
         }
@@ -305,25 +454,52 @@ int __fastcall fn_ns_conn_action(void*) {
         LRET(tvBool(cancelled == 0 && consumed == 0));
     }
     if (action == 1) {
+        if (isWait) {
+            // Wait slots ignore the cancelled byte; replace the connection's
+            // invoke entry so firing leaves the parked thread untouched.
+            std::lock_guard<std::mutex> lk(g_connDisableMutex);
+            auto it = g_disabledWaitInvoke.find(node);
+            if (it == g_disabledWaitInvoke.end()) {
+                uint64_t orig = SafeRd64(node + 0x08);
+                if (orig > 0x10000) {
+                    if (SigWriteU64(node + 0x08, (uint64_t)&DisabledWaitInvoke)) {
+                        g_disabledWaitInvoke[node] = orig;
+                        LRET(tvBool(true));
+                    }
+                }
+                LRET(tvBool(false));
+            }
+            LRET(tvBool(true));
+        }
         bool ok = SigWriteByte(slot + R::SlotCancelled, 1);
         LRET(tvBool(ok));
     }
     if (action == 2) {
+        {
+            std::lock_guard<std::mutex> lk(g_connDisableMutex);
+            auto it = g_disabledWaitInvoke.find(node);
+            if (it != g_disabledWaitInvoke.end()) {
+                uint64_t orig = it->second;
+                g_disabledWaitInvoke.erase(it);
+                bool ok = SigWriteU64(node + 0x08, orig);
+                LRET(tvBool(ok));
+            }
+        }
+        if (isWait) {
+            uint64_t liveRef = SafeRd64(slot + R::SlotWaitingThread);
+            LRET(tvBool(liveRef > 0x10000));
+        }
         bool ok = SigWriteByte(slot + R::SlotCancelled, 0);
         LRET(tvBool(ok));
     }
     if (action == 3 || action == 4) {
         if (action == 4) SigWriteByte(slot + R::SlotConsumed, 1);
-        SigWriteByte(slot + R::SlotCancelled, 1);
-        uint64_t tmp = node;
-        typedef void(__fastcall* SignalDisconnect_t)(uint64_t*);
-        bool ok = false;
-        __try {
-            ((SignalDisconnect_t)(g_exe + 0x4FA6930))(&tmp);
-            ok = true;
-        } __except (EXCEPTION_EXECUTE_HANDLER) {
-            ok = false;
+        if (!isWait) SigWriteByte(slot + R::SlotCancelled, 1);
+        {
+            std::lock_guard<std::mutex> lk(g_connDisableMutex);
+            g_disabledWaitInvoke.erase(node);
         }
+        bool ok = DisconnectSignalNode(node);
         LRET(tvBool(ok));
     }
     LRET(tvBool(false));

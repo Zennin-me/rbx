@@ -95,19 +95,15 @@ bool IsDataModelLoaded(uint64_t dm) {
 }
 
 static const char* kRunner =
-    "local f, ensureFn = ...\n"
+    "local f = ...\n"
     "task.defer(function()\n"
     "  if __ns_elevate_thread then pcall(__ns_elevate_thread) end\n"
-    "  if ensureFn then pcall(ensureFn) end\n"
     "  local ok, err = xpcall(f, function(e) return tostring(e) end)\n"
     "  if not ok then warn('[bewst.me] script error: ' .. tostring(err)) end\n"
     "end)\n";
 
 bool RunUserScript(const std::string& source, const char* name, std::string& errOut) {
     if (!g_lua.ready) { errOut = "executor not ready"; return false; }
-    TValue compatTv = tvNil();
-    uint64_t compatFn = FindHelper("ensure_compat_constants");
-    if (compatFn) compatTv = tvObj(compatFn, TT_FUNCTION);
     std::string bc;
     if (!CompileSource(source, bc, errOut)) return false;
     TValue scriptEnvTv = tvObj(g_lua.env, TT_TABLE);
@@ -151,7 +147,7 @@ bool RunUserScript(const std::string& source, const char* name, std::string& err
     RewriteLoadedChunkOpcodes(userClosure);
     wr64(L + R::L_Top, topN);
     std::vector<TValue> res;
-    if (!RunSync(kRunner, "=ns_run", g_lua.env, { userClosure, compatTv }, res, errOut)) return false;
+    if (!RunSync(kRunner, "=ns_run", g_lua.env, { userClosure }, res, errOut)) return false;
     return true;
 }
 

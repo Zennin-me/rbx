@@ -179,6 +179,7 @@ void ClearRuntimeStateLocked(const char* reason) {
     ResetDebugApiState();
     ResetInstanceApiState();
     ResetInstanceHooks();
+    ResetSignalsApiState();
     ResetDrawingOverlay();
     ResetRakNetState();
     {

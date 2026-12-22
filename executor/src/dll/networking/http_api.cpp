@@ -171,7 +171,8 @@ int __fastcall fn_request(void*) {
 }
 
 static bool HttpFetchSimple(const std::string& method, const std::string& url, const std::string& body,
-                            std::string& respBody, DWORD& status) {
+                            std::string& respBody, DWORD& status, const std::wstring& defaultHeaders,
+                            const std::string& extraHeaders) {
     std::wstring wurl = Utf8ToWide(url);
     URL_COMPONENTS uc{};
     uc.dwStructSize = sizeof(uc);
@@ -196,7 +197,14 @@ static bool HttpFetchSimple(const std::string& method, const std::string& url, c
     status = 0;
     respBody.clear();
     if (hRequest) {
-        ApplyHeaders(hRequest, "", true);
+        if (!defaultHeaders.empty())
+            WinHttpAddRequestHeaders(hRequest, defaultHeaders.c_str(), (DWORD)defaultHeaders.size(),
+                                     WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+        if (!extraHeaders.empty()) {
+            std::wstring wh = Utf8ToWide(extraHeaders);
+            WinHttpAddRequestHeaders(hRequest, wh.c_str(), (DWORD)wh.size(),
+                                     WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+        }
         bool hasBody = !body.empty();
         BOOL sent = WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
                                        hasBody ? (LPVOID)body.data() : WINHTTP_NO_REQUEST_DATA,
@@ -231,7 +239,8 @@ int __fastcall fn_ns_http_get(void*) {
     RequireHttpUrl(url);
     std::string body;
     DWORD status = 0;
-    if (!HttpFetchSimple("GET", url, "", body, status) || status < 200 || status >= 300) {
+    std::wstring defHeaders = Utf8ToWide(BuildHeaders("Roblox/WinInet", true));
+    if (!HttpFetchSimple("GET", url, "", body, status, defHeaders, "") || status < 200 || status >= 300) {
         PushTV(tvNil());
         PushString("http request failed");
         return 2;
@@ -556,6 +565,101 @@ int __fastcall fn_ns_ws_close(void*) {
     LRET(tvBool(true));
 }
 
+struct AsyncHttpState {
+    std::mutex mtx;
+    bool done = false;
+    DWORD status = 0;
+    std::string body;
+    std::string error;
+};
+
+static std::mutex g_httpAsyncMutex;
+static std::unordered_map<uint64_t, std::shared_ptr<AsyncHttpState>> g_httpAsyncRequests;
+static std::atomic<uint64_t> g_httpAsyncNext{1};
+
+int __fastcall fn_ns_http_async(void*) {
+    std::string method = ArgIsNil(1) ? "GET" : ArgStr(1);
+    std::string url = ArgStr(2);
+    std::string body = ArgIsNil(3) ? "" : ArgStr(3);
+    RequireHttpUrl(url);
+    for (char& c : method) c = (char)toupper((unsigned char)c);
+    if (method.empty()) method = "GET";
+    std::wstring defHeaders = Utf8ToWide(BuildHeaders("Roblox/WinInet", true));
+    auto st = std::make_shared<AsyncHttpState>();
+    uint64_t id = g_httpAsyncNext.fetch_add(1, std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lk(g_httpAsyncMutex);
+        g_httpAsyncRequests[id] = st;
+    }
+    try {
+        std::thread([st, method, url, body, defHeaders]() {
+            std::string resp;
+            DWORD status = 0;
+            bool ok = false;
+            try {
+                ok = HttpFetchSimple(method, url, body, resp, status, defHeaders, "");
+            } catch (...) {
+                ok = false;
+            }
+            std::lock_guard<std::mutex> lk(st->mtx);
+            st->done = true;
+            st->status = status;
+            if (ok && status >= 200 && status < 300) st->body = std::move(resp);
+            else st->error = "http request failed";
+        }).detach();
+    } catch (...) {
+        std::lock_guard<std::mutex> lk(g_httpAsyncMutex);
+        g_httpAsyncRequests.erase(id);
+        LRET(tvNum(0));
+    }
+    LRET(tvNum((double)id));
+}
+
+int __fastcall fn_ns_http_poll(void*) {
+    TValue* a = Arg(1);
+    uint64_t id = (a && a->tt == TT_NUMBER) ? (uint64_t)NumArg(1) : 0;
+    std::shared_ptr<AsyncHttpState> st;
+    {
+        std::lock_guard<std::mutex> lk(g_httpAsyncMutex);
+        auto it = g_httpAsyncRequests.find(id);
+        if (it != g_httpAsyncRequests.end()) st = it->second;
+    }
+    if (!st) {
+        PushTV(tvBool(true));
+        PushTV(tvNum(0));
+        PushTV(tvNil());
+        PushString("http request failed");
+        return 4;
+    }
+    bool done = false;
+    DWORD status = 0;
+    std::string body, error;
+    {
+        std::lock_guard<std::mutex> lk(st->mtx);
+        done = st->done;
+        status = st->status;
+        body = st->body;
+        error = st->error;
+    }
+    if (!done) {
+        PushTV(tvBool(false));
+        return 1;
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_httpAsyncMutex);
+        g_httpAsyncRequests.erase(id);
+    }
+    PushTV(tvBool(true));
+    PushTV(tvNum((double)status));
+    if (!error.empty() || status < 200 || status >= 300) {
+        PushTV(tvNil());
+        PushString(error.empty() ? "http request failed" : error);
+        return 4;
+    }
+    PushString(body);
+    return 3;
+}
+
 int __fastcall fn_ns_http_post(void*) {
     TValue* a1 = Arg(1);
     TValue* a2 = Arg(2);
@@ -570,7 +674,8 @@ int __fastcall fn_ns_http_post(void*) {
     RequireHttpUrl(url);
     std::string resp;
     DWORD status = 0;
-    if (!HttpFetchSimple("POST", url, body, resp, status) || status < 200 || status >= 300) {
+    std::wstring defHeaders = Utf8ToWide(BuildHeaders("Roblox/WinInet", true));
+    if (!HttpFetchSimple("POST", url, body, resp, status, defHeaders, "") || status < 200 || status >= 300) {
         PushTV(tvNil());
         PushString("http request failed");
         return 2;

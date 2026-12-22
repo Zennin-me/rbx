@@ -211,6 +211,12 @@ namespace R {
     inline constexpr uint32_t DescriptorMemberOffset = 0x88U;
     inline constexpr uint32_t DescriptorMemberFunction = 0x90U;
     inline constexpr uint32_t DescriptorParameters = 0x60U;
+    inline constexpr uint32_t CastArgs = 0x1F67170U;
+    inline constexpr uint32_t RemoteEventOwningInstance = 0x18U;
+    inline constexpr uint32_t RemoteEventSignature = 0x60U;
+    inline constexpr uint32_t RemoteEventSignatureStride = 0x70U;
+    inline constexpr uint32_t RemoteEventSignatureTypeOffset = 0x8U;
+    inline constexpr uint32_t RaiseEventVftSlot = 0x18U;
     inline constexpr uint32_t TypeIdOffset = 0x30U;
     inline constexpr uint32_t TypeName = 0x8U;
     inline constexpr uint64_t FullCapabilities = 0x203FFFFFFFFFFF3FULL;

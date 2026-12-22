@@ -339,6 +339,7 @@ int __fastcall fn_debug_info(void*) {
         if (fslot < 0x10000) return 0;
         TValue fv = *(TValue*)fslot;
         if (fv.tt != TT_FUNCTION) return 0;
+        if (uint64_t origin = GetNativeHookFrameOrigin(fv.val)) fv.val = origin;
         selfVal = fv;
         baseVal = fv;
     } else if (a->tt == TT_FUNCTION) {
@@ -557,6 +558,7 @@ int __fastcall fn_debug_getinfo(void*) {
         if (fslot < 0x10000) LRET(tvNil());
         TValue fv = *(TValue*)fslot;
         if (fv.tt != TT_FUNCTION) LRET(tvNil());
+        if (uint64_t origin = GetNativeHookFrameOrigin(fv.val)) fv.val = origin;
         r = ResolveInfo(&fv);
         if (!r.ok) LRET(tvNil());
         funcVal = fv;
@@ -583,10 +585,18 @@ int __fastcall fn_debug_getproto(void*) {
     TValue* a3 = NArgs() >= 3 ? Arg(3) : nullptr;
     if (a3 && a3->tt == TT_BOOL) active = (uint32_t)a3->val != 0;
     if (active) {
-        uint64_t ncl = MakeClosureWithProto(closure, child);
-        if (!ncl) return RaiseLuaError("closure pool exhausted");
-        TValue tv = tvObj(ncl, TT_FUNCTION);
-        if (!PushList({ tv })) LRET(tvNil());
+        // Active protos are returned as the real live closures that currently
+        // use this proto (so upvalue links and environments stay intact).
+        std::vector<TValue> closures;
+        auto funcs = GcCollectBlocksOfType(CurL(), TT_FUNCTION);
+        for (uint64_t cl : funcs) {
+            if (cl < 0x10000) continue;
+            if (rd8(cl + Closure::IsC) != 0) continue;
+            if (rd64(cl + Closure::Proto) != child) continue;
+            closures.push_back(tvObj(cl, TT_FUNCTION));
+            if (closures.size() >= 256) break;
+        }
+        if (!PushList(closures)) LRET(tvNil());
         return 1;
     }
     if (!PushProtoProxy(child)) return RaiseLuaError("proto proxy allocation failed");

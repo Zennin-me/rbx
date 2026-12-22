@@ -16,11 +16,10 @@ std::mutex g_luaMutex;
 thread_local uint64_t g_cCallL = 0;
 thread_local uint64_t g_cArgTop = 0;
 
-// Executor identity 8 capabilities: Roblox's full capability set minus the
-// RobloxScript capability bit. Keeping bit 3 clear makes engine permission
-// blocks reject privileged methods (Capture/AvatarEditor/Marketplace/Linking,
-// etc.) while normal instance/game APIs remain usable.
-static const uint64_t g_fullCaps = R::ExecutorCapabilities;
+// Executor identity 8 runs with Roblox's full capability mask so engine-facing
+// helpers can resolve trusted services; script-visible gates (CoreGui access,
+// privileged methods, etc.) still check the calling thread's identity.
+static const uint64_t g_fullCaps = R::FullCapabilities;
 
 uint64_t SafeRd64(uint64_t a) {
     __try { return rd64(a); } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }

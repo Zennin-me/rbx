@@ -156,9 +156,8 @@ int __fastcall fn_getfenv(void*) {
             uint64_t env = rd64(cl + R::Closure_Env);
             bool isC = rd8(cl + R::Closure_IsC) != 0;
             if (isC) {
-                // Roblox's native C closures live in the real globals table;
-                // executor C closures expose the calling script environment.
-                if (g_lua.gt > 0x10000 && env == g_lua.gt) LRET(tvObj(g_lua.gt, TT_TABLE));
+                // Native C closures report the calling script's environment,
+                // matching Roblox's environment semantics.
                 LRET(tvObj(CallerLuaEnv(), TT_TABLE));
             }
             LRET(tvObj(env > 0x10000 ? env : g_lua.env, TT_TABLE));
@@ -232,7 +231,34 @@ int __fastcall fn_setfenv(void*) {
 }
 
 int __fastcall fn_checkcaller(void*) {
-    LRET(tvBool(true));
+    uint64_t L = CurL();
+    if (L < 0x10000) LRET(tvBool(false));
+    bool result = false;
+    __try {
+        uint64_t extra = rd64(L + R::L_Extra);
+        if (extra < 0x10000) {
+            result = true;
+        } else {
+            uint64_t caps = *(volatile uint64_t*)(extra + R::Extra_Capabilities);
+            uint64_t identity = *(volatile uint64_t*)(extra + R::Extra_Identity);
+            if (caps == R::FullCapabilities || identity == R::ThreadIdentity) {
+                result = true;
+            } else {
+                // Executor-created threads/coroutines carry no script reference.
+                uint64_t scriptPtr = *(volatile uint64_t*)(extra + R::ExtraSpaceSourcePtr);
+                uint64_t scriptCtrl = *(volatile uint64_t*)(extra + R::ExtraSpaceSourcePtr + 8);
+                if (scriptPtr < 0x10000 || scriptCtrl < 0x10000) {
+                    result = true;
+                } else {
+                    long owners = *(volatile long*)(scriptCtrl + 8);
+                    if (owners <= 0) result = true;
+                }
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        result = false;
+    }
+    LRET(tvBool(result));
 }
 int __fastcall fn_nil(void*) { LRET(tvNil()); }
 int __fastcall fn_noop(void*) { return 0; }
@@ -369,7 +395,8 @@ int __fastcall fn_ns_get_cclosure_name(void*) {
 }
 
 // clonefunction: Lua closures get a true clone (same proto, shared upvalue refs);
-// C closures are wrapped in a yieldable dispatcher C closure.
+// C closures get an independent copy (native closures are cloned as raw C
+// closures so hooking the original never affects the clone).
 int __fastcall fn_clonefunction(void*) {
     TValue* a = Arg(1);
     if (!a || a->tt != TT_FUNCTION) return RaiseLuaError("clonefunction expects a function");
@@ -378,12 +405,8 @@ int __fastcall fn_clonefunction(void*) {
     if (rd8(src + R::Closure_IsC) == 0) {
         out = CloneLuaClosureObject(src);
     } else {
-        out = MakeWrapperClosure(src);
-        if (out) {
-            std::lock_guard<std::recursive_mutex> mapLock(g_closureMapMutex);
-            g_closureDebugRef[out] = src;
-        }
-        if (out) {
+        out = CloneClosureBehavior(src);
+        if (out && IsWrapperClosure(out)) {
             std::lock_guard<std::mutex> lk(g_stateMutex);
             g_ourClosures.push_back(out);
         }
@@ -398,9 +421,11 @@ int __fastcall fn_clonefunction(void*) {
 static bool IsHookEntryLive(uint64_t f) {
     if (f < 0x10000) return false;
     std::lock_guard<std::recursive_mutex> mapLock(g_closureMapMutex);
-    if (rd8(f + R::Closure_IsC) == 0)
-        return g_hookProtos.find(rd64(f + R::Closure_Proto)) != g_hookProtos.end();
-    return g_wrapStates.find(f) != g_wrapStates.end();
+    if (g_nativeHooks.find(f) != g_nativeHooks.end()) return true;
+    // Hook targets and backups are rooted for the lifetime of the hook, so
+    // their addresses stay unique until restore/restorefunction removes the
+    // entry; direct body swaps do not carry a dispatcher proto marker.
+    return g_hookOriginal.find(f) != g_hookOriginal.end();
 }
 
 static void PruneStaleHook(uint64_t f) {
@@ -416,12 +441,98 @@ bool HookClosureInternal(uint64_t f, uint64_t gcl, uint64_t& backupOut) {
     std::lock_guard<std::recursive_mutex> mapLock(g_closureMapMutex);
     backupOut = 0;
     if (f < 0x10000 || gcl < 0x10000) return false;
+    // Keep the target alive while hook/restore metadata refers to its address.
+    {
+        std::vector<TValue> rr;
+        CallHelper("root_keep", { tvObj(f, TT_FUNCTION) }, rr);
+    }
     bool fLua = rd8(f + R::Closure_IsC) == 0;
     bool fWrap = g_wrapStates.find(f) != g_wrapStates.end();
-    if (!fLua && !fWrap) return false;
+    if (!fLua && !fWrap) {
+        // Native C closure: rewrite its C entry in place to our dispatcher so
+        // every reference to this closure sees the hook, and keep a raw clone
+        // of the original behavior for backups/restores.
+        auto nh = g_nativeHooks.find(f);
+        if (nh != g_nativeHooks.end()) {
+            if (gcl == nh->second.backupClosure || gcl == nh->second.backupWrapper) {
+                NativeHookState st = nh->second;
+                wr64(f + R::Closure_CFn, st.origCFn);
+                wr64(f + 0x20, st.origContRaw);
+                wr64(f + 0x18, st.origDebugName);
+                wr8(f + 0x06, st.origNups);
+                {
+                    std::lock_guard<std::mutex> lk(g_closureFnMutex);
+                    g_closureFns.erase(f);
+                }
+                g_nativeHookFrames.erase(st.backupClosure);
+                g_nativeHooks.erase(nh);
+                g_hookOriginal.erase(f);
+                g_closureDebugRef.erase(f);
+                backupOut = gcl;
+                return true;
+            }
+            uint64_t backup = MakeWrapperClosure(nh->second.currentHook);
+            if (!backup) return false;
+            nh->second.currentHook = gcl;
+            backupOut = backup;
+            return true;
+        }
+        uint64_t rawBackup = RawCloneCClosure(f);
+        if (!rawBackup) return false;
+        // Return a yieldable C wrapper around the raw clone rather than the raw
+        // clone itself. Hooks that forward to the original still have a C frame
+        // directly below the native body, so engine errors raised by the
+        // original keep their original (location-less) message instead of
+        // reporting the Lua hook's source line.
+        uint64_t backup = MakeWrapperClosure(rawBackup);
+        if (!backup) return false;
+        {
+            std::vector<TValue> rr;
+            CallHelper("root_keep", { tvObj(backup, TT_FUNCTION) }, rr);
+        }
+        NativeHookState st;
+        st.origCFn = rd64(f + R::Closure_CFn);
+        st.origContRaw = rd64(f + 0x20);
+        st.origDebugName = rd64(f + 0x18);
+        st.origNups = rd8(f + 0x06);
+        st.backupClosure = rawBackup;
+        st.backupWrapper = backup;
+        st.currentHook = gcl;
+        g_nativeHooks[f] = st;
+        g_nativeHookFrames[rawBackup] = f;
+        g_hookOriginal[f] = backup;
+        uint64_t fieldAddr = f + 0x20;
+        wr64(fieldAddr, fieldAddr - (uint64_t)&WrapContinuation);
+        wr64(f + R::Closure_CFn, GetCClosureTrampoline());
+        {
+            std::lock_guard<std::mutex> lk(g_closureFnMutex);
+            g_closureFns[f] = &NativeHookBody;
+        }
+        backupOut = backup;
+        return true;
+    }
     PruneStaleHook(f);
-    uint64_t hookProto = fLua ? MakeHookDispatchProto(gcl) : 0;
-    if (fLua && !hookProto) return false;
+    auto oit = g_hookOriginal.find(f);
+    if (oit != g_hookOriginal.end() && gcl == oit->second) {
+        uint64_t orig = oit->second;
+        if (fLua && orig && rd8(orig + R::Closure_IsC) == 0) {
+            wr64(f + R::Closure_Env, rd64(orig + R::Closure_Env));
+            wr64(f + R::Closure_Proto, rd64(orig + R::Closure_Proto));
+            uint8_t nups = rd8(orig + 0x06);
+            wr8(f + 0x06, nups);
+            wr8(f + 0x03, rd8(orig + 0x03));
+            wr8(f + 0x04, rd8(orig + 0x04));
+            for (uint8_t i = 0; i < nups && i < 32; ++i)
+                *(TValue*)(f + 0x20 + (uint64_t)i * 16) = *(TValue*)(orig + 0x20 + (uint64_t)i * 16);
+        } else if (fWrap) {
+            auto wit = g_wrapStates.find(orig);
+            g_wrapStates[f].target = (wit != g_wrapStates.end()) ? wit->second.target : orig;
+        }
+        g_hookOriginal.erase(oit);
+        g_closureDebugRef.erase(f);
+        backupOut = gcl;
+        return true;
+    }
     uint64_t backup = CloneClosureBehavior(f);
     if (!backup) return false;
     if (g_hookOriginal.find(f) == g_hookOriginal.end()) {
@@ -431,7 +542,37 @@ bool HookClosureInternal(uint64_t f, uint64_t gcl, uint64_t& backupOut) {
         g_closureDebugRef[f] = backup;
     }
     if (fLua) {
-        wr64(f + R::Closure_Proto, hookProto);
+        bool hookIsLua = gcl > 0x10000 && rd8(gcl + R::Closure_IsC) == 0;
+        uint8_t hookNups = hookIsLua ? rd8(gcl + 0x06) : 0;
+        uint8_t capacity = rd8(f + 0x06);
+        auto capIt = g_hookOriginal.find(f);
+        if (capIt != g_hookOriginal.end() && capIt->second) {
+            uint8_t origNups = rd8(capIt->second + 0x06);
+            if (origNups > capacity) capacity = origNups;
+        }
+        if (hookIsLua && hookNups <= capacity) {
+            // Direct body swap: the target closure keeps its identity and call
+            // frame, so the hook runs in the target's stack frame (no extra
+            // dispatcher frame) with the hook's proto, env and upvalue refs.
+            // Root the hook closure for the lifetime of the hook so the proto
+            // and upvalues copied into the target cannot be collected by a GC
+            // cycle that already scanned the target closure.
+            {
+                std::vector<TValue> rr;
+                CallHelper("root_keep", { tvObj(gcl, TT_FUNCTION) }, rr);
+            }
+            wr8(f + 0x03, rd8(gcl + 0x03));
+            wr8(f + 0x04, rd8(gcl + 0x04));
+            wr64(f + R::Closure_Env, rd64(gcl + R::Closure_Env));
+            wr64(f + R::Closure_Proto, rd64(gcl + R::Closure_Proto));
+            wr8(f + 0x06, hookNups);
+            for (uint8_t i = 0; i < hookNups && i < 32; ++i)
+                *(TValue*)(f + 0x20 + (uint64_t)i * 16) = *(TValue*)(gcl + 0x20 + (uint64_t)i * 16);
+        } else {
+            uint64_t hookProto = MakeHookDispatchProto(gcl);
+            if (!hookProto) return false;
+            wr64(f + R::Closure_Proto, hookProto);
+        }
     } else {
         g_wrapStates[f].target = gcl;
     }
@@ -455,6 +596,23 @@ int __fastcall fn_restorefunction(void*) {
     if (!a || a->tt != TT_FUNCTION) return RaiseLuaError("restorefunction expects a function");
     std::lock_guard<std::recursive_mutex> mapLock(g_closureMapMutex);
     uint64_t f = a->val;
+    auto nh = g_nativeHooks.find(f);
+    if (nh != g_nativeHooks.end()) {
+        NativeHookState st = nh->second;
+        wr64(f + R::Closure_CFn, st.origCFn);
+        wr64(f + 0x20, st.origContRaw);
+        wr64(f + 0x18, st.origDebugName);
+        wr8(f + 0x06, st.origNups);
+        {
+            std::lock_guard<std::mutex> lk(g_closureFnMutex);
+            g_closureFns.erase(f);
+        }
+        g_nativeHookFrames.erase(st.backupClosure);
+        g_nativeHooks.erase(nh);
+        g_hookOriginal.erase(f);
+        g_closureDebugRef.erase(f);
+        LRET(tvBool(true));
+    }
     PruneStaleHook(f);
     auto it = g_hookOriginal.find(f);
     if (it == g_hookOriginal.end()) return RaiseLuaError("function is not hooked");
@@ -492,12 +650,9 @@ int __fastcall fn_ns_debug_override(void*) {
     uint64_t f = a->val;
     auto it = g_closureDebugRef.find(f);
     if (it == g_closureDebugRef.end()) LRET(tvNil());
-    bool stale = false;
-    if (rd8(f + R::Closure_IsC) == 0) {
-        stale = g_hookProtos.find(rd64(f + R::Closure_Proto)) == g_hookProtos.end();
-    } else {
-        stale = g_wrapStates.find(f) == g_wrapStates.end();
-    }
+    bool stale = g_wrapStates.find(f) == g_wrapStates.end() &&
+                 g_nativeHooks.find(f) == g_nativeHooks.end() &&
+                 g_hookOriginal.find(f) == g_hookOriginal.end();
     if (stale) {
         g_closureDebugRef.erase(it);
         g_hookOriginal.erase(f);
@@ -518,12 +673,9 @@ uint64_t GetClosureDebugOverrideChecked(uint64_t f) {
     std::lock_guard<std::recursive_mutex> mapLock(g_closureMapMutex);
     auto it = g_closureDebugRef.find(f);
     if (it == g_closureDebugRef.end()) return 0;
-    bool stale = false;
-    if (rd8(f + R::Closure_IsC) == 0) {
-        stale = g_hookProtos.find(rd64(f + R::Closure_Proto)) == g_hookProtos.end();
-    } else {
-        stale = g_wrapStates.find(f) == g_wrapStates.end();
-    }
+    bool stale = g_wrapStates.find(f) == g_wrapStates.end() &&
+                 g_nativeHooks.find(f) == g_nativeHooks.end() &&
+                 g_hookOriginal.find(f) == g_hookOriginal.end();
     if (stale) {
         g_closureDebugRef.erase(it);
         g_hookOriginal.erase(f);
@@ -588,12 +740,12 @@ static uint8_t GcReadByte(uint64_t a) {
 
 static bool GcPageInfo(uint64_t p, uint32_t& pageSize, uint32_t& blockSize) {
     pageSize = blockSize = 0;
-    if (p < 0x10000 || (p & 0xFFF) != 0) return false;
+    if (p < 0x10000) return false;
     bool ok = false;
     __try {
         uint32_t ps = *(volatile uint32_t*)(p + 0x20);
         uint32_t bs = *(volatile uint32_t*)(p + 0x24);
-        if (bs >= 8 && bs <= 2048 && ps >= 0x1000 && ps <= 0x100000) {
+        if (bs >= 8 && bs <= 0x4000000 && ps >= 0x48 && ps <= 0x4000000) {
             pageSize = ps;
             blockSize = bs;
             ok = true;
@@ -604,49 +756,58 @@ static bool GcPageInfo(uint64_t p, uint32_t& pageSize, uint32_t& blockSize) {
     return ok;
 }
 
-// Walks the Lua state's GC page lists (freegcopages[36] at gs+0x78 and the
-// allgcopages list head at gs+0x1B8). Each page has a 0x40-byte header followed
-// by fixed-size blocks; GC blocks keep their GC header (tt at +0) even when
-// free (tt=0), so scanning for live type bytes yields every allocated object.
+// Walks global_State::allgcopages (gs+0x1B8) using the intrusive page list
+// (lua_Page::listnext at +0x08). Each page has a 0x40-byte header followed by
+// fixed-size blocks; only blocks that were actually handed out by the page
+// bump allocator are visited, and freed blocks carry tt=0.
 template <typename Fn>
 static void ForEachGcBlock(uint64_t L, Fn&& fn, size_t cap = 262144) {
     uint64_t gs = GcReadQword(L + 0x20);
     if (gs < 0x10000) return;
+    uint64_t page = GcReadQword(gs + 0x1B8);
+    // Objects whose mark color is the "other" white are dead but may still
+    // sit in pages while the incremental collector is in its sweep phase.
+    // `marked` lives at GC object offset 0x02 (tt at 0x00, memcat at 0x01);
+    // global_State::currentwhite is at gs+0x12.
+    uint8_t deadWhite = (GcReadByte(gs + 0x12) & 3) ^ 3;
     std::unordered_set<uint64_t> seen;
-    std::vector<uint64_t> pages;
-    std::vector<uint64_t> work;
-    auto addPage = [&](uint64_t p) {
-        uint32_t ps = 0, bs = 0;
-        if (!GcPageInfo(p, ps, bs)) return;
-        if (seen.insert(p).second) {
-            pages.push_back(p);
-            work.push_back(p);
-        }
-    };
-    for (int i = 0; i < 36; ++i) addPage(GcReadQword(gs + 0x78 + (uint64_t)i * 8));
-    for (uint64_t off = 0x1A0; off <= 0x1D0; off += 8) addPage(GcReadQword(gs + off));
-    while (!work.empty()) {
-        uint64_t p = work.back();
-        work.pop_back();
-        for (int l = 0; l < 4; ++l) addPage(GcReadQword(p + (uint64_t)l * 8));
-    }
     size_t visited = 0;
-    for (uint64_t p : pages) {
+    int pageLimit = 4096;
+    while (page >= 0x10000 && pageLimit-- > 0) {
+        if (!seen.insert(page).second) break;
+        uint64_t next = GcReadQword(page + 0x08);
         uint32_t ps = 0, bs = 0;
-        if (!GcPageInfo(p, ps, bs)) continue;
-        uint64_t pageBytes = (uint64_t)ps + 0x18ULL;
-        if (pageBytes < 0x1000 || pageBytes > 0x40000 || (pageBytes & 0xFFF) != 0) continue;
-        if (pageBytes <= 0x40) continue;
-        uint64_t count = (pageBytes - 0x40) / bs;
-        if (count > 8192) count = 8192;
-        for (uint64_t i = 0; i < count; ++i) {
-            uint64_t block = p + 0x40 + i * (uint64_t)bs;
+        if (!GcPageInfo(page, ps, bs)) { page = next; continue; }
+        // pageSize is the stored page allocation size (large-object pages can
+        // be smaller than a normal page and large blocks can exceed 64 KiB);
+        // blockCount = floor((pageSize - 0x40) / blockSize).
+        // The allocator carves blocks from the top of the data area downward:
+        // freeNext starts at (blockCount - 1) * blockSize and decreases by
+        // blockSize per bump allocation. Allocated blocks are therefore at byte
+        // offsets [freeNext + blockSize, blockCount * blockSize); when freeNext
+        // goes negative the bump region is exhausted and every block has been
+        // handed out at least once. Freed blocks carry tt = 0 and are skipped.
+        int32_t freeNext = (int32_t)(uint32_t)GcReadQword(page + 0x30);
+        uint64_t count = ((uint64_t)ps - 0x40) / bs;
+        if (count == 0 || count > 262144) { page = next; continue; }
+        uint64_t totalBytes = count * (uint64_t)bs;
+        uint64_t startOff = 0;
+        if (freeNext >= 0) {
+            startOff = (uint64_t)freeNext + (uint64_t)bs;
+            if (startOff > totalBytes) startOff = totalBytes;
+        }
+        uint64_t data = page + 0x40;
+        for (uint64_t off = startOff; off + bs <= totalBytes; off += bs) {
+            uint64_t block = data + off;
             uint8_t tt = GcReadByte(block);
-            if (tt) {
+            if (tt != 0 && tt <= 15) {
+                uint8_t marked = GcReadByte(block + 2);
+                if ((marked & 0x0B) == deadWhite) continue;
                 if (!fn(block, tt)) return;
                 if (++visited >= cap) return;
             }
         }
+        page = next;
     }
 }
 
@@ -668,9 +829,31 @@ static void ScanGcHeapRaw(uint64_t L, bool includeTables, std::vector<TValue>& o
             out.push_back(tvObj(block, TT_FUNCTION));
         } else if (includeTables && tt == TT_TABLE) {
             out.push_back(tvObj(block, TT_TABLE));
+        } else if (tt == TT_USERDATA || tt == TT_THREAD || tt == TT_LIGHTUD || tt == TT_BUFFER) {
+            out.push_back(tvObj(block, tt));
         }
         return out.size() < 262144;
     });
+}
+
+static bool PauseGcThresholdRaw(uint64_t L, uint64_t& gs, uint64_t& oldThreshold) {
+    bool ok = false;
+    __try {
+        uint64_t g = rd64(L + 0x20);
+        if (g >= 0x10000) {
+            gs = g;
+            oldThreshold = *(volatile uint64_t*)g;
+            *(volatile uint64_t*)g = 0xFFFFFFFFFFFFFFFFULL;
+            ok = true;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { ok = false; }
+    return ok;
+}
+
+static void RestoreGcThresholdRaw(uint64_t gs, uint64_t oldThreshold) {
+    __try {
+        if (gs >= 0x10000) *(volatile uint64_t*)gs = oldThreshold;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 
 int __fastcall fn_ns_scan_gc(void*) {
@@ -678,6 +861,12 @@ int __fastcall fn_ns_scan_gc(void*) {
     bool includeTables = arg && arg->tt != TT_NIL && !(arg->tt == TT_BOOL && (uint32_t)arg->val == 0);
     uint64_t L = CurL();
     if (L < 0x10000) LRET(tvNil());
+    // Pause GC while we snapshot raw object pointers and build the result
+    // table; otherwise a collection triggered by helper allocations could free
+    // objects between the snapshot and the table insertion.
+    uint64_t gs = 0;
+    uint64_t oldThreshold = 0;
+    bool gcPaused = PauseGcThresholdRaw(L, gs, oldThreshold);
     std::vector<TValue> vals;
     vals.reserve(16384);
     ScanGcHeapRaw(L, includeTables, vals);
@@ -688,7 +877,10 @@ int __fastcall fn_ns_scan_gc(void*) {
         vals.assign(stackVals.begin(), stackVals.begin() + count);
     }
     std::vector<TValue> rr;
-    if (!CallHelper("list_build", { tvNum(0) }, rr) || rr.empty() || rr[0].tt != TT_TABLE) LRET(tvNil());
+    if (!CallHelper("list_build", { tvNum(0) }, rr) || rr.empty() || rr[0].tt != TT_TABLE) {
+        if (gcPaused) RestoreGcThresholdRaw(gs, oldThreshold);
+        LRET(tvNil());
+    }
     TValue tbl = rr[0];
     size_t mark = TopOff();
     PushTV(tbl); // keep table rooted across helper calls
@@ -705,7 +897,9 @@ int __fastcall fn_ns_scan_gc(void*) {
         if (!CallHelper("list_append", args, ar)) break;
     }
     RestoreTopOff(mark);
-    LRET(tbl);
+    PushTV(tbl);
+    if (gcPaused) RestoreGcThresholdRaw(gs, oldThreshold);
+    return 1;
 }
 
 static uint64_t GcSafePtr(uint64_t a) {
@@ -827,10 +1021,64 @@ int __fastcall fn_ns_scan_instances(void*) {
     }
     uint64_t L = CurL();
     if (L < 0x10000) LRET(tvNil());
+    if (mode == 4) {
+        // Running scripts: enumerate script threads and lock each thread's
+        // engine std::weak_ptr<Instance> script reference. Pushing through the
+        // engine instance bridge also returns the canonical userdata wrapper
+        // for scripts that have no existing Lua wrapper (e.g. nil-parented
+        // scripts or scripts whose global `script` was cleared).
+        std::vector<TValue> vals;
+        vals.reserve(256);
+        std::unordered_set<uint64_t> seenInst;
+        size_t mark = TopOff();
+        EnsureLuaStack(L, 320);
+        auto threads = GcCollectBlocksOfType(L, TT_THREAD);
+        for (uint64_t th : threads) {
+            uint64_t extra = GcSafePtr(th + R::L_Extra);
+            if (extra < 0x10000) continue;
+            uint64_t weakAddr = extra + R::ExtraSpaceSourcePtr;
+            uint64_t inst = GcSafePtr(weakAddr);
+            if (inst < 0x10000) continue;
+            if (!seenInst.insert(inst).second) continue;
+            std::string cls = GcInstanceClassName(inst);
+            if (cls != "LocalScript" && cls != "Script" && cls != "ModuleScript") continue;
+            if (!PushInstanceFromWeakPtr(weakAddr)) continue;
+            TValue tv = *(TValue*)(LTop() - 16);
+            if (tv.tt == TT_USERDATA) vals.push_back(tv); // keep rooted on stack
+        }
+        std::vector<TValue> rr;
+        if (!CallHelper("list_build", { tvNum(0) }, rr) || rr.empty() || rr[0].tt != TT_TABLE) {
+            RestoreTopOff(mark);
+            LRET(tvNil());
+        }
+        TValue tbl = rr[0];
+        PushTV(tbl); // root table above script roots
+        const size_t kBatch = 200;
+        for (size_t off = 0; off < vals.size(); off += kBatch) {
+            size_t n = (std::min)(kBatch, vals.size() - off);
+            std::vector<TValue> args;
+            args.reserve(n + 2);
+            args.push_back(tbl);
+            args.push_back(tvNum((double)n));
+            for (size_t i = 0; i < n; ++i) args.push_back(vals[off + i]);
+            std::vector<TValue> ar;
+            if (!CallHelper("list_append", args, ar)) break;
+        }
+        RestoreTopOff(mark);
+        PushTV(tbl);
+        return 1;
+    }
+    // Hold the GC threshold while the snapshot is turned into a Lua table:
+    // building the result allocates and could otherwise collect userdata that
+    // are only kept alive by weak engine caches referenced from `vals`.
+    uint64_t gs = 0, oldThreshold = 0;
+    bool gcPaused = PauseGcThresholdRaw(L, gs, oldThreshold);
     std::vector<TValue> vals;
     vals.reserve(1024);
     GcScanInstancesRaw(L, mode, vals);
-    if (!PushBatchedTable(vals)) LRET(tvNil());
+    bool pushed = PushBatchedTable(vals);
+    if (gcPaused) RestoreGcThresholdRaw(gs, oldThreshold);
+    if (!pushed) LRET(tvNil());
     return 1;
 }
 
@@ -861,7 +1109,7 @@ int __fastcall fn_getcallingscript(void*) {
                     uint64_t env = rd64(fv.val + R::Closure_Env);
                     if (env > 0x10000) {
                         std::vector<TValue> rr;
-                        if (CallHelper("rawget_key", { tvObj(env, TT_TABLE), key }, rr) && !rr.empty() &&
+                        if (CallHelper("get_prop", { tvObj(env, TT_TABLE), key }, rr) && !rr.empty() &&
                             rr[0].tt == TT_USERDATA) {
                             uint64_t inst = 0;
                             if (TryGetInstance(rr[0], inst) && inst) {
@@ -882,11 +1130,24 @@ int __fastcall fn_getcallingscript(void*) {
         if (script > 0x10000) {
             std::string cls = GcInstanceClassName(script);
             if (IsKnownScriptClass(cls)) {
+                if (PushInstanceFromWeakPtr(extra + R::ExtraSpaceSourcePtr)) return 1;
                 uint64_t block = GcFindInstanceUserdataBlock(L, script);
                 if (block) LRET(tvObj(block, TT_USERDATA));
             }
         }
     }
+    LRET(tvNil());
+}
+
+int __fastcall fn_getscriptfromthread(void*) {
+    TValue* a = Arg(1);
+    if (!a || a->tt != TT_THREAD || a->val < 0x10000)
+        return RaiseLuaError("expected thread");
+    uint64_t extra = 0;
+    __try { extra = rd64(a->val + R::L_Extra); } __except (EXCEPTION_EXECUTE_HANDLER) { extra = 0; }
+    if (extra < 0x10000) LRET(tvNil());
+    uint64_t weakAddr = extra + R::ExtraSpaceSourcePtr;
+    if (EnsureLuaStack(CurL(), 4) && PushInstanceFromWeakPtr(weakAddr)) return 1;
     LRET(tvNil());
 }
 

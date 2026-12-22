@@ -13,6 +13,8 @@ std::unordered_map<uint64_t, LuaCFn> g_closureFns;
 std::mutex g_closureFnMutex;
 std::unordered_map<uint64_t, uint64_t> g_wrapTargets;
 std::unordered_map<uint64_t, WrapState> g_wrapStates;
+std::unordered_map<uint64_t, NativeHookState> g_nativeHooks;
+std::unordered_map<uint64_t, uint64_t> g_nativeHookFrames; // raw backup closure -> hooked target
 std::unordered_map<uint64_t, uint64_t> g_closureDebugRef;
 std::unordered_map<uint64_t, uint64_t> g_hookOriginal;
 uint64_t g_dispatchProto = 0;
@@ -115,11 +117,48 @@ bool HarvestClosures(size_t count) {
     return g_closurePool.size() >= count;
 }
 
+bool ReplenishClosures(size_t count) {
+    for (;;) {
+        size_t have = 0;
+        {
+            std::lock_guard<std::mutex> lk(g_closurePoolMutex);
+            have = g_closurePool.size();
+        }
+        if (have >= count) return true;
+        size_t batch = std::min<size_t>(16, count - have);
+        std::vector<TValue> res;
+        if (!CallHelper("harvest_closures", { tvNum((double)batch) }, res)) {
+            logf("replenish harvest failed");
+            return false;
+        }
+        std::vector<uint64_t> added;
+        for (auto& tv : res) {
+            if (tv.tt != TT_FUNCTION || tv.val < 0x10000) continue;
+            wr64(tv.val + R::Closure_Env, g_lua.env);
+            added.push_back(tv.val);
+        }
+        if (added.empty()) return false;
+        std::lock_guard<std::mutex> lk(g_closurePoolMutex);
+        for (uint64_t cl : added) g_closurePool.push_back(cl);
+    }
+}
+
 uint64_t TakeClosure(LuaCFn fn) {
-    std::lock_guard<std::mutex> lk(g_closurePoolMutex);
-    if (g_closurePool.empty()) return 0;
-    uint64_t cl = g_closurePool.back();
-    g_closurePool.pop_back();
+    uint64_t cl = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_closurePoolMutex);
+        if (!g_closurePool.empty()) {
+            cl = g_closurePool.back();
+            g_closurePool.pop_back();
+        }
+    }
+    if (!cl) {
+        if (!ReplenishClosures(16)) return 0;
+        std::lock_guard<std::mutex> lk(g_closurePoolMutex);
+        if (g_closurePool.empty()) return 0;
+        cl = g_closurePool.back();
+        g_closurePool.pop_back();
+    }
     {
         std::lock_guard<std::mutex> lk2(g_closureFnMutex);
         g_closureFns[cl] = fn;
@@ -149,6 +188,17 @@ uint64_t GetClosureDebugRef(uint64_t cl) {
     return it == g_closureDebugRef.end() ? 0 : it->second;
 }
 
+uint64_t GetNativeHookFrameOrigin(uint64_t cl) {
+    if (cl < 0x10000) return 0;
+    std::lock_guard<std::recursive_mutex> mapLock(g_closureMapMutex);
+    auto it = g_nativeHookFrames.find(cl);
+    if (it == g_nativeHookFrames.end()) return 0;
+    uint64_t target = it->second;
+    auto nh = g_nativeHooks.find(target);
+    if (nh == g_nativeHooks.end()) return 0;
+    return target;
+}
+
 uint64_t MakeWrapperClosure(uint64_t target) {
     if (!target) return 0;
     uint64_t cl = TakeClosure(WrapDispatch);
@@ -156,6 +206,13 @@ uint64_t MakeWrapperClosure(uint64_t target) {
     {
         std::lock_guard<std::recursive_mutex> mapLock(g_closureMapMutex);
         g_wrapStates[cl].target = target;
+    }
+    // Keep the wrapped closure alive through the persistent root table so GC
+    // never collects a target that has no remaining Lua reference (e.g.
+    // bootstrap-created wrappers).
+    {
+        std::vector<TValue> rr;
+        CallHelper("root_keep", { tvObj(target, TT_FUNCTION) }, rr);
     }
     // Yieldable C closure: continuation pointer uses CLOSURE_CONT_ENC VM2 (field - value).
     uint64_t fieldAddr = cl + 0x20;
@@ -212,16 +269,67 @@ uint64_t CloneLuaClosureObject(uint64_t target) {
     return ok ? cl : 0;
 }
 
+uint64_t GetCClosureTrampoline() { return (uint64_t)&CClosureTrampoline; }
+
+uint64_t RawCloneCClosure(uint64_t target) {
+    if (target < 0x10000 || rd8(target + R::Closure_IsC) == 0) return 0;
+    uint8_t nups = rd8(target + 0x06);
+    if (nups > 3) return 0; // pooled closures carry three upvalue slots
+    uint64_t cl = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_closurePoolMutex);
+        if (!g_closurePool.empty()) {
+            cl = g_closurePool.back();
+            g_closurePool.pop_back();
+        }
+    }
+    if (!cl) {
+        if (!ReplenishClosures(16)) return 0;
+        std::lock_guard<std::mutex> lk(g_closurePoolMutex);
+        if (g_closurePool.empty()) return 0;
+        cl = g_closurePool.back();
+        g_closurePool.pop_back();
+    }
+    uint64_t env = rd64(target + 0x10);
+    uint64_t debugName = rd64(target + 0x18);
+    uint64_t rawCont = rd64(target + 0x20);
+    uint64_t contPtr = (target + 0x20) - rawCont;
+    uint64_t cfn = rd64(target + R::Closure_CFn);
+    wr8(cl + 0x05, 1);            // isC
+    wr8(cl + 0x06, nups);
+    wr64(cl + 0x10, env);
+    wr64(cl + 0x18, debugName);
+    wr64(cl + 0x20, (cl + 0x20) - contPtr);
+    wr64(cl + R::Closure_CFn, cfn);
+    for (uint8_t i = 0; i < nups; ++i) {
+        *(TValue*)(cl + 0x30 + (uint64_t)i * 16) = *(TValue*)(target + 0x30 + (uint64_t)i * 16);
+    }
+    if (cfn == (uint64_t)&CClosureTrampoline) {
+        LuaCFn fn = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(g_closureFnMutex);
+            auto it = g_closureFns.find(target);
+            if (it != g_closureFns.end()) fn = it->second;
+        }
+        if (!fn) return 0;
+        std::lock_guard<std::mutex> lk(g_closureFnMutex);
+        g_closureFns[cl] = fn;
+    }
+    return cl;
+}
+
 uint64_t CloneClosureBehavior(uint64_t target) {
     if (!target) return 0;
     if (rd8(target + R::Closure_IsC) == 0) return CloneLuaClosureObject(target);
-    uint64_t inner = target;
     {
         std::lock_guard<std::recursive_mutex> mapLock(g_closureMapMutex);
         auto it = g_wrapStates.find(target);
-        if (it != g_wrapStates.end()) inner = it->second.target;
+        if (it != g_wrapStates.end()) return MakeWrapperClosure(it->second.target);
+        auto nh = g_nativeHooks.find(target);
+        if (nh != g_nativeHooks.end() && nh->second.currentHook)
+            return MakeWrapperClosure(nh->second.currentHook);
     }
-    return MakeWrapperClosure(inner);
+    return RawCloneCClosure(target);
 }
 
 // Continuation invoked on resume after a yield inside a wrapper target.
@@ -238,25 +346,11 @@ int __fastcall WrapContinuation(void* Lv, int status) {
     return (int)n;
 }
 
-int __fastcall WrapDispatch(void* Lv) {
-    uint64_t L = (uint64_t)Lv;
-    if (!IsActiveLuaState(L)) {
-        uint64_t top = rd64(L + R::L_Top);
-        *(TValue*)top = tvNil();
-        wr64(L + R::L_Top, top + 16);
-        return 1;
-    }
-    uint64_t cl = SafeCurrentClosure(L);
-    uint64_t target = 0;
-    {
-        std::lock_guard<std::recursive_mutex> mapLock(g_closureMapMutex);
-        auto it = g_wrapStates.find(cl);
-        if (it != g_wrapStates.end()) target = it->second.target;
-    }
+static int CallClosureInPlace(uint64_t L, uint64_t target) {
     if (!target) return 0;
     uint64_t stack0 = rd64(L + R::L_Stack);
     uint64_t top = rd64(L + R::L_Top);
-    uint64_t base = LBase();
+    uint64_t base = rd64(L + R::L_Base);
     size_t nargs = top >= base ? (size_t)((top - base) / 16) : 0;
     if (nargs > 200) nargs = 200;
     size_t topOff = (size_t)(top - stack0);
@@ -264,6 +358,10 @@ int __fastcall WrapDispatch(void* Lv) {
     uint64_t myCi = rd64(L + R::L_Ci);
     size_t ciOff = myCi >= baseCi ? (size_t)(myCi - baseCi) : 0;
     // Push target + args above the current top, then invoke with the yieldable call helper.
+    EnsureLuaStack(L, (int)nargs + 8);
+    stack0 = rd64(L + R::L_Stack);
+    top = stack0 + topOff;
+    base = rd64(L + R::L_Base);
     *(TValue*)top = tvObj(target, TT_FUNCTION);
     for (size_t i = 0; i < nargs; ++i) {
         *(TValue*)(top + 16 + i * 16) = *(TValue*)(base + i * 16);
@@ -286,6 +384,56 @@ int __fastcall WrapDispatch(void* Lv) {
     return (int)n;
 }
 
+int __fastcall WrapDispatch(void* Lv) {
+    uint64_t L = (uint64_t)Lv;
+    if (!IsActiveLuaState(L)) {
+        uint64_t top = rd64(L + R::L_Top);
+        *(TValue*)top = tvNil();
+        wr64(L + R::L_Top, top + 16);
+        return 1;
+    }
+    uint64_t cl = SafeCurrentClosure(L);
+    uint64_t target = 0;
+    {
+        std::lock_guard<std::recursive_mutex> mapLock(g_closureMapMutex);
+        auto it = g_wrapStates.find(cl);
+        if (it != g_wrapStates.end()) target = it->second.target;
+    }
+    if (!target) return 0;
+    return CallClosureInPlace(L, target);
+}
+
+int __fastcall NativeHookBody(void* Lv) {
+    uint64_t L = (uint64_t)Lv;
+    uint64_t target = SafeCurrentClosure(L);
+    uint64_t hook = 0, orig = 0;
+    {
+        std::lock_guard<std::recursive_mutex> mapLock(g_closureMapMutex);
+        auto it = g_nativeHooks.find(target);
+        if (it != g_nativeHooks.end()) {
+            hook = it->second.currentHook;
+            orig = it->second.backupClosure;
+        }
+    }
+    if (!hook) return 0;
+    static thread_local std::vector<uint64_t> dispatchStack;
+    uint64_t callCl = hook;
+    bool cycle = (callCl == target);
+    if (!cycle) {
+        for (uint64_t active : dispatchStack) {
+            if (active == callCl) { cycle = true; break; }
+        }
+    }
+    if (cycle) callCl = orig;
+    if (!callCl) return 0;
+    dispatchStack.push_back(target);
+    struct StackPop {
+        std::vector<uint64_t>* stack;
+        ~StackPop() { stack->pop_back(); }
+    } pop{&dispatchStack};
+    return CallClosureInPlace(L, callCl);
+}
+
 void ResetClosureState() {
     std::lock_guard<std::recursive_mutex> mapLock(g_closureMapMutex);
     {
@@ -299,6 +447,8 @@ void ResetClosureState() {
     }
     g_wrapTargets.clear();
     g_wrapStates.clear();
+    g_nativeHooks.clear();
+    g_nativeHookFrames.clear();
     g_closureDebugRef.clear();
     g_hookOriginal.clear();
     g_dispatchProto = 0;

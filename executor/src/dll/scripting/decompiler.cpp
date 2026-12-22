@@ -1,4 +1,6 @@
 #include "decompiler.hpp"
+#include "decompiler_bytecode.hpp"
+#include "decompiler_source.hpp"
 #include "../vm/lua.hpp"
 #include "Luau/Bytecode.h"
 #include "Luau/BytecodeUtils.h"
@@ -998,13 +1000,54 @@ std::string DecompileChunkText(const BcChunk& chunk) {
 
 } // namespace
 
+static uint8_t ClientOpcodeResolver(uint8_t raw) {
+    static uint8_t table[256];
+    static bool init = false;
+    if (!init) {
+        init = true;
+        for (int i = 0; i < 256; ++i) table[i] = 255;
+        if (g_exe) {
+            __try {
+                const uint8_t* lookup = (const uint8_t*)(g_exe + R::OpcodeLookup);
+                int8_t rev[256];
+                for (int i = 0; i < 256; ++i) rev[i] = -1;
+                for (int v = 0; v < (int)LOP__COUNT; ++v) {
+                    uint8_t encoded = (uint8_t)((uint32_t)v * 227u);
+                    uint8_t internal = lookup[encoded];
+                    rev[internal] = (int8_t)v;
+                }
+                for (int rawByte = 0; rawByte < 256; ++rawByte) {
+                    uint8_t internal = lookup[rawByte];
+                    if (rev[internal] >= 0) table[rawByte] = (uint8_t)rev[internal];
+                }
+            } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+        for (int i = 0; i < 256; ++i) {
+            if (table[i] == 255 && i < (int)LOP__COUNT) table[i] = (uint8_t)i;
+        }
+    }
+    return table[raw];
+}
+
 bool DecompileLuauBytecode(const std::string& bytecode, std::string& out, std::string& err) {
     if (bytecode.empty()) {
         err = "empty bytecode";
         return false;
     }
-    BcChunk chunk;
-    if (!ParseChunk(bytecode, chunk, err)) return false;
-    out = DecompileChunkText(chunk);
+    using namespace Miscellaneous::DecompilerImpl;
+    Bytecode::OpcodeResolver = &ClientOpcodeResolver;
+    std::vector<Bytecode::Proto> protos;
+    uint32_t mainId = 0;
+    std::string parseErr;
+    if (!Bytecode::Parse(bytecode, false, 1, protos, mainId, parseErr, 24)) {
+        err = parseErr.empty() ? "failed to parse bytecode" : parseErr;
+        return false;
+    }
+    try {
+        out = Source::Emitter(protos, 4, false).emit(mainId);
+    } catch (const std::exception& e) {
+        err = e.what();
+        return false;
+    }
     return true;
 }

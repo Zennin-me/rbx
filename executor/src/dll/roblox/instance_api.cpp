@@ -38,7 +38,6 @@ TValue InstanceCacheKey(uint64_t inst) {
 
 std::mutex g_scriptableMutex;
 std::unordered_map<uint64_t, std::unordered_map<uint64_t, bool>> g_scriptableOverrides;
-std::unordered_map<uint64_t, uint32_t> g_scriptableOriginalFlags;
 
 bool ResolveInstance(const TValue& tv, uint64_t& inst) {
     if (TryGetInstance(tv, inst)) return true;
@@ -64,16 +63,6 @@ bool GetScriptableOverride(uint64_t inst, uint64_t desc, bool nativeVal, bool& o
     out = it2->second;
     (void)nativeVal;
     return true;
-}
-
-uint32_t OriginalPropertyFlags(uint64_t desc, uint32_t current) {
-    std::lock_guard<std::mutex> lk(g_scriptableMutex);
-    auto it = g_scriptableOriginalFlags.find(desc);
-    if (it == g_scriptableOriginalFlags.end()) {
-        g_scriptableOriginalFlags[desc] = current;
-        return current;
-    }
-    return it->second;
 }
 
 std::string InstanceClassName(const TValue& obj) {
@@ -111,7 +100,6 @@ void ResetInstanceApiState() {
     {
         std::lock_guard<std::mutex> lk(g_scriptableMutex);
         g_scriptableOverrides.clear();
-        g_scriptableOriginalFlags.clear();
     }
 }
 
@@ -176,6 +164,50 @@ int __fastcall fn_getcallbackvalue(void*) {
     return 1;
 }
 
+static bool SafeMemCopyTo(void* dst, uint64_t src, size_t n) {
+    __try {
+        memcpy(dst, (const void*)src, n);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+static uint64_t ProbeSharedStringGetter(uint64_t getSet, uint64_t getThunk, uint64_t inst);
+
+static bool ReadSharedStringProperty(uint64_t inst, const Reflection::PropertyInfo& info, std::string& bytes) {
+    if (!info.descriptor) return false;
+    uint64_t getSet = Reflection::SafeReadPtr(info.descriptor + 0xB8);
+    if (getSet < 0x10000) return false;
+    uint64_t vt = Reflection::SafeReadPtr(getSet);
+    if (vt < 0x10000) return false;
+    uint64_t thunk = Reflection::SafeReadPtr(vt + 0x18);
+    if (thunk < 0x10000) return false;
+    uint64_t sp = ProbeSharedStringGetter(getSet, thunk, inst);
+    if (sp < 0x10000) return false;
+    uint64_t data = Reflection::SafeReadPtr(sp + 0x18);
+    uint64_t len = Reflection::SafeReadPtr(sp + 0x28);
+    bool ok = false;
+    if (data >= 0x10000 && len <= 64ULL * 1024ULL * 1024ULL) {
+        bytes.resize((size_t)len);
+        ok = SafeMemCopyTo(bytes.data(), data, (size_t)len);
+    }
+    // Release the reference the getter wrapper acquired.
+    __try { InterlockedDecrement((volatile LONG*)(sp + 0x40)); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    return ok;
+}
+
+static uint64_t ProbeSharedStringGetter(uint64_t getSet, uint64_t getThunk, uint64_t inst) {
+    uint64_t out = 0;
+    typedef void* (__fastcall *GetShared_t)(void*, void*, void*);
+    __try {
+        ((GetShared_t)getThunk)((void*)getSet, (void*)&out, (void*)inst);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        out = 0;
+    }
+    return out;
+}
+
 int __fastcall fn_gethiddenproperty(void*) {
     TValue* a = Arg(1);
     TValue* nameArg = Arg(2);
@@ -204,6 +236,14 @@ int __fastcall fn_gethiddenproperty(void*) {
     bool found = Reflection::GetPropertyInfo(inst, prop, info);
     if (!found) return RaiseLuaError("unknown property");
     bool hidden = (info.flags & 0x10) == 0;
+    if (info.typeId == 63) {
+        std::string bytes;
+        if (ReadSharedStringProperty(inst, info, bytes)) {
+            PushString(bytes);
+            PushTV(tvBool(hidden));
+            return 2;
+        }
+    }
     TValue out{};
     bool ok = Reflection::ReadProperty(inst, info, out);
     if (!ok) {
@@ -308,8 +348,7 @@ int __fastcall fn_isscriptable(void*) {
     std::string prop = ArgStr(2);
     Reflection::PropertyInfo info{};
     if (!Reflection::GetPropertyInfo(inst, prop, info)) LRET(tvNil());
-    uint32_t originalFlags = OriginalPropertyFlags(info.descriptor, info.flags);
-    bool nativeVal = (originalFlags & 0x10) != 0;
+    bool nativeVal = (info.flags & 0x10) != 0;
     if (prop == "size_xml" || prop == "heat_xml") nativeVal = false;
     bool val = nativeVal;
     GetScriptableOverride(inst, info.descriptor, nativeVal, val);
@@ -324,8 +363,7 @@ int __fastcall fn_setscriptable(void*) {
     std::string prop = ArgStr(2);
     Reflection::PropertyInfo info{};
     if (!Reflection::GetPropertyInfo(inst, prop, info) || !info.descriptor) LRET(tvBool(false));
-    uint32_t originalFlags = OriginalPropertyFlags(info.descriptor, info.flags);
-    bool nativeVal = (originalFlags & 0x10) != 0;
+    bool nativeVal = (info.flags & 0x10) != 0;
     if (prop == "size_xml" || prop == "heat_xml") nativeVal = false;
     bool previous = nativeVal;
     GetScriptableOverride(inst, info.descriptor, nativeVal, previous);
@@ -342,12 +380,30 @@ int __fastcall fn_setscriptable(void*) {
             g_scriptableOverrides[inst][info.descriptor] = enabled;
         }
     }
-    // Reflect the scriptable flag in the engine's property descriptor so direct
-    // instance property access honors setscriptable while the per-instance map
-    // keeps isscriptable/setscriptable isolated across instances of a class.
-    uint32_t desiredFlags = enabled ? (info.flags | 0x10u) : (info.flags & ~0x10u);
-    if (desiredFlags != info.flags) Reflection::WritePropertyFlags(info.descriptor, desiredFlags);
+    // Descriptor flags are never left mutated: property access applies the
+    // per-instance override only for the duration of the engine lookup.
     LRET(tvBool(previous));
+}
+
+// Applies a per-instance scriptable override to the shared class descriptor
+// around an engine property lookup. Returns the descriptor whose flags must be
+// restored, or 0 when no engine flag change was needed.
+uint64_t ScriptableOverrideApply(uint64_t inst, const std::string& prop, uint32_t& oldFlags) {
+    oldFlags = 0;
+    Reflection::PropertyInfo info{};
+    if (!Reflection::GetPropertyInfo(inst, prop, info) || !info.descriptor) return 0;
+    bool desired = false;
+    if (!GetScriptableOverride(inst, info.descriptor, false, desired)) return 0;
+    uint32_t cur = info.flags;
+    uint32_t wanted = desired ? (cur | 0x10u) : (cur & ~0x10u);
+    if (wanted == cur) return 0;
+    if (!Reflection::WritePropertyFlags(info.descriptor, wanted)) return 0;
+    oldFlags = cur;
+    return info.descriptor;
+}
+
+void ScriptableOverrideRestore(uint64_t descriptor, uint32_t oldFlags) {
+    if (descriptor) Reflection::WritePropertyFlags(descriptor, oldFlags);
 }
 
 int __fastcall fn_cache_invalidate(void*) {

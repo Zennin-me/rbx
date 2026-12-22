@@ -110,6 +110,7 @@ int __fastcall fn_compareinstances(void*);
 // Script inspection API.
 int __fastcall fn_getscriptbytecode(void*);
 int __fastcall fn_getscriptclosure(void*);
+int __fastcall fn_getscriptfromthread(void*);
 int __fastcall fn_getscripthash(void*);
 int __fastcall fn_getsenv(void*);
 int __fastcall fn_ns_script_is_running(void*);
@@ -123,6 +124,8 @@ int __fastcall fn_ns_ws_poll(void*);
 int __fastcall fn_ns_ws_close(void*);
 int __fastcall fn_ns_http_get(void*);
 int __fastcall fn_ns_http_post(void*);
+int __fastcall fn_ns_http_async(void*);
+int __fastcall fn_ns_http_poll(void*);
 
 // Debug library.
 int __fastcall fn_getfpscap(void*);
@@ -166,6 +169,8 @@ int __fastcall fn_gethiddenproperty(void*);
 int __fastcall fn_sethiddenproperty(void*);
 int __fastcall fn_isscriptable(void*);
 int __fastcall fn_setscriptable(void*);
+uint64_t ScriptableOverrideApply(uint64_t inst, const std::string& prop, uint32_t& oldFlags);
+void ScriptableOverrideRestore(uint64_t descriptor, uint32_t oldFlags);
 int __fastcall fn_firetouchinterest(void*);
 int __fastcall fn_fireproximityprompt(void*);
 int __fastcall fn_cache_invalidate(void*);
@@ -175,7 +180,9 @@ int __fastcall fn_hookmetamethod(void*);
 int __fastcall fn_ns_conn_scan(void*);
 int __fastcall fn_ns_conn_action(void*);
 int __fastcall fn_ns_signal_args(void*);
+int __fastcall fn_ns_replicate_signal(void*);
 int __fastcall fn_ns_signal_info(void*);
+void ResetSignalsApiState();
 void ResetDrawingOverlay();
 int __fastcall fn_ns_draw_create(void*);
 int __fastcall fn_ns_draw_destroy(void*);

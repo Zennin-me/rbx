@@ -70,7 +70,21 @@ static const char* kBootstrap = R"NSLUA(
 local realGame = game
 local nativeTaskSpawn = task.spawn
 local nativeTaskDefer = task.defer
-local nsHttpGet = ns_http_get
+local nativeTaskWait = task.wait
+local function nsHttpGet(self, url, ...)
+    local target = type(self) == "string" and url == nil and self or url
+    local id = __ns_http_async("GET", tostring(target), "")
+    if not id or id == 0 then error("http request failed", 2) end
+    while true do
+        nativeTaskWait()
+        local done, status, body, err = __ns_http_poll(id)
+        if done then
+            if body ~= nil and status and status >= 200 and status < 300 then return body end
+            error(err or "http request failed", 2)
+        end
+    end
+end
+ns_http_get = nsHttpGet
 local nsHttpPost = ns_http_post
 local nativeHookMetamethod = hookmetamethod
 local nativeGetNamecallMethod = getnamecallmethod
@@ -85,7 +99,20 @@ local nsRuntime = { created = setmetatable({}, { __mode = "v" }), createdN = 0,
     specialNames = setmetatable({}, { __mode = "k" }),
     signalStates = setmetatable({}, { __mode = "k" }),
     renderSteps = {}, runServiceProxy = nil, avatarEditorProxy = nil, renvProxy = nil,
-    currentMethod = nil, hookDepth = 0, namecallHook = nil, indexHook = nil }
+    namecallHook = nil, indexHook = nil }
+-- Hook context is tracked per Lua thread: a hook invoked on a foreign thread
+-- can error without unwinding through our wrapper, and that must never leak
+-- checkcaller/getnamecallmethod state into the executor thread.
+local hookThreadStates = setmetatable({}, { __mode = "k" })
+local function hookThreadState()
+    local co = coroutine.running()
+    local st = hookThreadStates[co]
+    if st == nil then
+        st = { currentMethod = nil, hookDepth = 0 }
+        hookThreadStates[co] = st
+    end
+    return st
+end
 
 cache = cache or {}
 cache.invalidate = ns_cache_invalidate
@@ -238,20 +265,21 @@ end
 -- HttpGet/HttpPost, hookmetamethod and yielding Instance methods work.
 do
     local function runGameNamecallHook(hook, method, self, ...)
-        local prevMethod, prevDepth = nsRuntime.currentMethod, nsRuntime.hookDepth or 0
-        nsRuntime.currentMethod = method
-        nsRuntime.hookDepth = prevDepth + 1
-        local res = table.pack(pcall(hook, self, ...))
-        nsRuntime.currentMethod = prevMethod
-        nsRuntime.hookDepth = prevDepth
-        if not res[1] then error(res[2], 0) end
-        return table.unpack(res, 2, res.n)
+        local st = hookThreadState()
+        local prevMethod, prevDepth = st.currentMethod, st.hookDepth or 0
+        st.currentMethod = method
+        st.hookDepth = prevDepth + 1
+        local res = table.pack(hook(self, ...))
+        st.currentMethod = prevMethod
+        st.hookDepth = prevDepth
+        return table.unpack(res, 1, res.n)
     end
     local function runGameIndexHook(hook, self, key)
-        local prevDepth = nsRuntime.hookDepth or 0
-        nsRuntime.hookDepth = prevDepth + 1
+        local st = hookThreadState()
+        local prevDepth = st.hookDepth or 0
+        st.hookDepth = prevDepth + 1
         local res = table.pack(hook(self, key))
-        nsRuntime.hookDepth = prevDepth
+        st.hookDepth = prevDepth
         return table.unpack(res, 1, res.n)
     end
     local function renderstepTrack(method, ...)
@@ -268,8 +296,10 @@ do
     end
     __ns_set_helper("renderstep_track", renderstepTrack)
     __ns_set_helper("run_game_index_hook", runGameIndexHook)
+    local nativeInstanceIndex = __ns_instance_index_original
     local function rawGetService(inst, name)
-        return inst.GetService(inst, name)
+        local method = nativeInstanceIndex(inst, "GetService")
+        return method(inst, name)
     end
     __ns_set_helper("raw_get_service", rawGetService)
     local function getServiceMethod(self, name)
@@ -321,15 +351,19 @@ do
         end
         local hook = nsRuntime.namecallHook
         if hook ~= nil then
-            local prevMethod, prevDepth = nsRuntime.currentMethod, nsRuntime.hookDepth or 0
-            nsRuntime.currentMethod = method
-            nsRuntime.hookDepth = prevDepth + 1
-            local res = table.pack(pcall(hook, self, ...))
-            nsRuntime.currentMethod = prevMethod
-            nsRuntime.hookDepth = prevDepth
+            local st = hookThreadState()
+            local prevMethod, prevDepth = st.currentMethod, st.hookDepth or 0
+            st.currentMethod = method
+            st.hookDepth = prevDepth + 1
             if nativeSetNamecallMethod then nativeSetNamecallMethod(method) end
-            if not res[1] then error(res[2], 0) end
-            return table.unpack(res, 2, res.n)
+            -- Invoke the hook directly (no pcall) so errors keep their real
+            -- originating frame; a pcall wrapper would rethrow from here and
+            -- change debug.info/error-fingerprint results in game threads.
+            local res = table.pack(hook(self, ...))
+            st.currentMethod = prevMethod
+            st.hookDepth = prevDepth
+            if nativeSetNamecallMethod then nativeSetNamecallMethod(method) end
+            return table.unpack(res, 1, res.n)
         end
         return dispatchNamecallDefault(self, method, ...)
     end
@@ -343,23 +377,24 @@ do
         end
         local hook = nsRuntime.indexHook
         if hook ~= nil then
-            local prevDepth = nsRuntime.hookDepth or 0
-            nsRuntime.hookDepth = prevDepth + 1
-            local res = table.pack(pcall(hook, self, key))
-            nsRuntime.hookDepth = prevDepth
-            if not res[1] then error(res[2], 0) end
-            return table.unpack(res, 2, res.n)
+            local st = hookThreadState()
+            local prevDepth = st.hookDepth or 0
+            st.hookDepth = prevDepth + 1
+            local res = table.pack(hook(self, key))
+            st.hookDepth = prevDepth
+            return table.unpack(res, 1, res.n)
         end
         return origInstanceIndex(self, key)
     end
     __ns_set_helper("instance_namecall_wrapper", instanceNamecall)
 
     checkcaller = function()
-        if (nsRuntime.hookDepth or 0) > 0 then return false end
+        if (hookThreadState().hookDepth or 0) > 0 then return false end
         return nativeCheckCaller()
     end
     getnamecallmethod = function()
-        if nsRuntime.currentMethod then return nsRuntime.currentMethod end
+        local cur = hookThreadState().currentMethod
+        if cur then return cur end
         return nativeGetNamecallMethod()
     end
 
@@ -379,12 +414,13 @@ do
                 local prevHook = nsRuntime.namecallHook
                 local ref = function(...)
                     if prevHook then return prevHook(...) end
-                    local m = nsRuntime.currentMethod or nativeGetNamecallMethod()
+                    local cur = hookThreadState().currentMethod
+                    local m = cur or nativeGetNamecallMethod()
                     local a = table.pack(...)
                     if m and a.n > 0 and a[1] ~= nil then
                         return dispatchNamecallDefault(a[1], m, table.unpack(a, 2, a.n))
                     end
-                    if nativeSetNamecallMethod then nativeSetNamecallMethod(nsRuntime.currentMethod) end
+                    if nativeSetNamecallMethod then nativeSetNamecallMethod(cur) end
                     if origInstanceNamecall then return origInstanceNamecall(...) end
                     return nil
                 end
@@ -414,6 +450,8 @@ do
     end
 end
 gethui = function()
+    if nsRuntime.gethuiCached ~= nil then return nsRuntime.gethuiCached end
+    local result = nil
     local ok, cg = false, nil
     if __ns_get_service then
         ok, cg = pcall(__ns_get_service, realGame, 'CoreGui')
@@ -424,23 +462,27 @@ gethui = function()
     if ok and cg then
         if cloneref then
             local cloned = cloneref(cg)
-            if cloned then return cloned end
+            if cloned then result = cloned end
         end
-        return cg
+        if result == nil then result = cg end
     end
-    local okp, pg = pcall(function()
-        local players = realGame:GetService('Players')
-        local lp = players and players.LocalPlayer
-        return lp and lp:FindFirstChildOfClass('PlayerGui')
-    end)
-    if okp and pg then
-        if cloneref then
-            local cloned = cloneref(pg)
-            if cloned then return cloned end
+    if result == nil then
+        local okp, pg = pcall(function()
+            local players = realGame:GetService('Players')
+            local lp = players and players.LocalPlayer
+            return lp and lp:FindFirstChildOfClass('PlayerGui')
+        end)
+        if okp and pg then
+            if cloneref then
+                local cloned = cloneref(pg)
+                if cloned then result = cloned end
+            end
+            if result == nil then result = pg end
         end
-        return pg
     end
-    return workspace
+    if result == nil then result = workspace end
+    nsRuntime.gethuiCached = result
+    return result
 end
 get_hidden_gui = gethui
 
@@ -465,50 +507,6 @@ if lrm_load_script == nil then
         end
         return fn()
     end
-end
-
--- 0.751 removed the CoreGui Common.Constants module that legacy core tests
--- (UNC/sUNC getscriptclosure checks) still look up. Provide a compatible
--- empty-table module by cloning a real ModuleScript (with valid bytecode).
-do
-    local function ensureCompatConstants()
-        local ok, res = pcall(function()
-            local cg = nil
-            if __ns_get_service then
-                local okc, r = pcall(__ns_get_service, realGame, "CoreGui")
-                if okc and r ~= nil then cg = r end
-            end
-            if not cg then
-                local okc, r = pcall(function() return realGame:GetService("CoreGui") end)
-                if okc then cg = r end
-            end
-            local rg = cg and cg:FindFirstChild("RobloxGui")
-            local mods = rg and rg:FindFirstChild("Modules")
-            local common = mods and mods:FindFirstChild("Common")
-            if not common then return false end
-            if common:FindFirstChild("Constants") then return true end
-            local src = nil
-            local okrs, rs = pcall(function() return realGame:GetService("ReplicatedStorage") end)
-            if okrs and rs then
-                local net = rs:FindFirstChild("Network")
-                src = net and net:FindFirstChild("emptyModule")
-            end
-            if not src then
-                for _, cand in ipairs({ "AvatarChatConstants", "LegacyThumbnailUrls", "CommonUtil" }) do
-                    local m = common:FindFirstChild(cand)
-                    if m and m.ClassName == "ModuleScript" then src = m; break end
-                end
-            end
-            if not src then return false end
-            local cl = src:Clone()
-            cl.Name = "Constants"
-            cl.Parent = common
-            return true
-        end)
-        return ok and res == true
-    end
-    nsRuntime.ensureCompatConstants = ensureCompatConstants
-    __ns_set_helper("ensure_compat_constants", ensureCompatConstants)
 end
 
 if getcallingscript == nil then
@@ -684,8 +682,9 @@ do
         if not id or id == 0 then error("failed to create Drawing object", 2) end
         local props = {}
         for k, v in pairs(kindProps[kind]) do props[k] = v end
-        local obj = {}
-        setmetatable(obj, mt)
+        local obj = newproxy(true)
+        local pmt = getmetatable(obj)
+        for k, v in pairs(mt) do pmt[k] = v end
         live[obj] = { id = id, kind = kind, props = props, dead = false }
         return obj
     end
@@ -697,7 +696,8 @@ do
     end
     Drawing = DrawingLib
     function isrenderobj(obj)
-        return type(obj) == "table" and live[obj] ~= nil and not live[obj].dead
+        local st = live[obj]
+        return st ~= nil and not st.dead
     end
     function getrenderproperty(obj, prop)
         if not isrenderobj(obj) then return nil end
@@ -855,7 +855,23 @@ do
     end
 
     function getinstances()
-        return nativeInstances(0)
+        local out, seen = {}, {}
+        local function add(v)
+            if type(v) == 'userdata' and seen[v] == nil then
+                seen[v] = true
+                out[#out + 1] = v
+            end
+        end
+        for _, v in ipairs(nativeInstances(0)) do add(v) end
+        -- Instance userdata that were never pushed into Lua (for example
+        -- LocalPlayer before its first access) still exist in the DataModel;
+        -- merge the game tree so getinstances covers every engine instance
+        -- that currently has a wrapper or lives in the tree.
+        local okd, desc = pcall(function() return realGame:GetDescendants() end)
+        if okd and type(desc) == 'table' then
+            for _, v in ipairs(desc) do add(v) end
+        end
+        return out
     end
 
     function getgc(includeTables)
@@ -868,9 +884,16 @@ do
         local out = {}
         local ignoreExec = options.IgnoreExecutor
         if ignoreExec == nil then ignoreExec = true end
+        local function valuesEqual(a, b)
+            if type(a) == "number" and type(b) == "number" then
+                if a ~= a and b ~= b then return true end
+                return a == b
+            end
+            return a == b
+        end
         local function listContainsValue(list, needle)
             if type(list) ~= "table" then return false end
-            for _, v in pairs(list) do if v == needle then return true end end
+            for _, v in pairs(list) do if valuesEqual(v, needle) then return true end end
             return false
         end
         for _, obj in ipairs(source) do
@@ -919,20 +942,20 @@ do
             if ok and kind == "table" then
                 if options.KeyValuePairs ~= nil then
                     for k, v in pairs(options.KeyValuePairs) do
-                        if rawget(obj, k) ~= v then ok = false; break end
+                        if not valuesEqual(rawget(obj, k), v) then ok = false; break end
                     end
                 end
                 if ok and options.Keys ~= nil then
                     for _, want in ipairs(options.Keys) do
                         local found = false
-                        for k in pairs(obj) do if k == want then found = true; break end end
+                        for k in pairs(obj) do if valuesEqual(k, want) then found = true; break end end
                         if not found then ok = false; break end
                     end
                 end
                 if ok and options.Values ~= nil then
                     for _, want in ipairs(options.Values) do
                         local found = false
-                        for _, v in pairs(obj) do if v == want then found = true; break end end
+                        for _, v in pairs(obj) do if valuesEqual(v, want) then found = true; break end end
                         if not found then ok = false; break end
                     end
                 end
@@ -964,12 +987,24 @@ do
         return false
     end
 
+    local function isUnderCoreService(v)
+        local ok, coreGui = pcall(function() return realGame.CoreGui end)
+        if ok and coreGui then
+            local okd, d = pcall(function() return v:IsDescendantOf(coreGui) end)
+            if okd and d then return true end
+        end
+        local ok2, corePackages = pcall(function() return realGame.CorePackages end)
+        if ok2 and corePackages then
+            local okd, d = pcall(function() return v:IsDescendantOf(corePackages) end)
+            if okd and d then return true end
+        end
+        return false
+    end
+
     local function isRunnableScript(v)
         local ok, cls = pcall(function() return v.ClassName end)
         if not ok then return false end
         if cls ~= "LocalScript" and cls ~= "Script" then return false end
-        local okp, par = pcall(function() return v.Parent end)
-        if not okp or par == nil then return false end
         local okd, dis = pcall(function() return v.Disabled end)
         if okd and dis then return false end
         if cls == "Script" then
@@ -986,7 +1021,7 @@ do
     function getscripts()
         local out = {}
         for _, v in ipairs(nativeInstances(2)) do
-            if isClientScript(v) then out[#out + 1] = v end
+            if isClientScript(v) and not isUnderCoreService(v) then out[#out + 1] = v end
         end
         return out
     end
@@ -996,14 +1031,16 @@ do
     end
 
     function getrunningscripts()
-        local out = {}
+        local preferred, scripts = {}, {}
         for _, v in ipairs(nativeInstances(4)) do
             local ok, cls = pcall(function() return v.ClassName end)
             if ok and (cls == "LocalScript" or cls == "Script") and isRunnableScript(v) then
-                out[#out + 1] = v
+                if cls == "LocalScript" then preferred[#preferred + 1] = v
+                else scripts[#scripts + 1] = v end
             end
         end
-        return out
+        for i = 1, #scripts do preferred[#preferred + 1] = scripts[i] end
+        return preferred
     end
 end
 
@@ -1019,7 +1056,7 @@ do
             kind = rec.kind, dead = false, consumed = rec.consumed == true,
             once = rec.once == true, disabled = rec.enabled == false,
             foreign = rec.foreign == true, luaConn = rec.lua == true,
-            func = nil, thread = nil,
+            func = nil, thread = nil, dbg = rec,
         }
         if not st.foreign and st.luaConn then
             if type(rec.valueRef) == "number" and rec.valueRef > 0 then
@@ -1098,6 +1135,7 @@ do
                     if st.dead or st.foreign then return nil end
                     return st.thread
                 end
+                if k == "__dbg" then return st.dbg end
                 return methods[k]
             end,
             __tostring = function() return "Connection" end,
@@ -1195,16 +1233,8 @@ do
         return inst, eventName, className
     end
     local function signalIsReplicable(inst, eventName, className)
-        if className == "RemoteEvent" or className == "UnreliableRemoteEvent" then
-            return eventName == "OnServerEvent" or eventName == "OnClientEvent"
-        elseif className == "ProximityPrompt" then
-            return eventName == "Triggered" or eventName == "TriggerEnded"
-        elseif className == "ClickDetector" then
-            return eventName == "MouseActionReplicated"
-        elseif className == "GuiObject" or (eventName == "MouseWheelForward" or eventName == "MouseWheelBackward") then
-            return eventName == "MouseWheelForward" or eventName == "MouseWheelBackward"
-        end
-        return false
+        if className == "Workspace" or className == "DataModel" then return false end
+        return true
     end
     function getsignalwhitelist()
         local out = {}
@@ -1225,31 +1255,8 @@ do
         if not inst or not signalIsReplicable(inst, eventName, className) then
             error("failed to replicate signal " .. tostring(eventName or "?"), 2)
         end
-        local args = table.pack(...)
-        local start = 1
-        if args.n > 0 and typeof(args[1]) == "Instance" then
-            local lpOk, lp = pcall(function()
-                return realGame:GetService("Players").LocalPlayer
-            end)
-            if lpOk and lp ~= nil and args[1] == lp then start = 2 end
-        end
-        if className == "RemoteEvent" or className == "UnreliableRemoteEvent" then
-            local ok, err = pcall(function()
-                inst:FireServer(table.unpack(args, start, args.n))
-            end)
-            if not ok then error("failed to replicate signal: " .. tostring(err), 2) end
-            return
-        elseif className == "ProximityPrompt" then
-            pcall(fireproximityprompt, inst)
-            return
-        elseif className == "ClickDetector" then
-            pcall(fireclickdetector, inst)
-            return
-        elseif eventName == "MouseWheelForward" or eventName == "MouseWheelBackward" then
-            pcall(firesignal, sig, table.unpack(args, 1, args.n))
-            return
-        end
-        error("failed to replicate signal", 2)
+        local ok, err = pcall(__ns_replicate_signal, sig, ...)
+        if not ok then error("failed to replicate signal: " .. tostring(err), 2) end
     end
     get_signal_whitelist = getsignalwhitelist
     get_signal_arguments = getsignalarguments
@@ -1716,59 +1723,27 @@ do
     end
 end
 
--- getrenv proxy: keeps the real globals table reachable through __index while
--- exposing the executor's game proxy to keep identity checks consistent.
-do
-    local nativeGetRenv = getrenv
-    local nativePairs = pairs
-    local nativePairsIter = select(1, nativePairs({}))
-    local nativeNext = next
-    getrenv = function()
-        if nsRuntime.renvProxy == nil then
-            local realGt = nativeGetRenv()
-            local proxy = {}
-            setmetatable(proxy, {
-                __index = function(_, k)
-                    if k == "game" then return game end
-                    return realGt[k]
-                end,
-                __newindex = function(_, k, v) realGt[k] = v end,
-                __iter = function() return next, realGt, nil end,
-                __metatable = false,
-            })
-            nsRuntime.renvProxy = proxy
-            nsRuntime.realRenv = realGt
-        end
-        return nsRuntime.renvProxy
-    end
-    pairs = function(t)
-        if nsRuntime.renvProxy ~= nil and t == nsRuntime.renvProxy then
-            return nativeNext, nsRuntime.realRenv, nil
-        end
-        return nativePairsIter, t, nil
-    end
-end
-
 -- Task wrappers clear the namecall atom inherited by freshly spawned threads
--- so getnamecallmethod() does not leak across threads.
+-- so getnamecallmethod() does not leak across threads. They are C closures so
+-- islclosure(task.spawn) remains false (matching the native task library).
 do
     local nativeTask = task
     local nsTask = {}
     for k, v in pairs(nativeTask) do nsTask[k] = v end
-    nsTask.spawn = function(fn, ...)
+    nsTask.spawn = newcclosure(function(fn, ...)
         local args = table.pack(...)
         return nativeTask.spawn(function()
             pcall(__ns_clear_namecall)
             return fn(table.unpack(args, 1, args.n))
         end)
-    end
-    nsTask.defer = function(fn, ...)
+    end)
+    nsTask.defer = newcclosure(function(fn, ...)
         local args = table.pack(...)
         return nativeTask.defer(function()
             pcall(__ns_clear_namecall)
             return fn(table.unpack(args, 1, args.n))
         end)
-    end
+    end)
     task = nsTask
 end
 
@@ -1947,7 +1922,21 @@ const std::vector<std::pair<std::string, std::string>> kHelperDefs = {
       "end\n"
       "return url, method, body, table.concat(h, '\\r\\n'), urlOk and '1' or '0'\n" },
     { "gethui_impl",
-      "return game:GetService('CoreGui') or game:GetService('Players'):FindFirstChildOfClass('PlayerGui') or workspace\n" },
+      "local ok, coreGui = pcall(function() return game:GetService('CoreGui') end)\n"
+      "if not ok or not coreGui then\n"
+      "  local pok, players = pcall(function() return game:GetService('Players') end)\n"
+      "  if pok and players then coreGui = players:FindFirstChildOfClass('PlayerGui') end\n"
+      "end\n"
+      "if not coreGui then return workspace end\n"
+      "local existing = coreGui:FindFirstChildOfClass('ScreenGui')\n"
+      "if existing then return existing end\n"
+      "local iok, gui = pcall(function() return Instance.new('ScreenGui') end)\n"
+      "if iok and gui then\n"
+      "  gui.Name = 'bewst.me'\n"
+      "  local muted, parentErr = pcall(function() gui.Parent = coreGui end)\n"
+      "  if not muted or gui.Parent == coreGui then return gui end\n"
+      "end\n"
+      "return coreGui\n" },
     { "get_user_agent", "return 'Roblox/WinInet'\n" },
     { "get_local_player",
       "local ok, players = pcall(function() return game:GetService('Players') end)\n"
@@ -2097,6 +2086,13 @@ const std::vector<std::pair<std::string, std::string>> kHelperDefs = {
       "if type(r) ~= 'table' then return 0 end\n"
       "for i = 1, a.n do r[#r + 1] = a[i] end\n"
       "return #r\n" },
+    { "harvest_closures",
+      "local n = ...\n"
+      "local r = __bewst_me_root\n"
+      "local t = {}\n"
+      "for i = 1, n do t[i] = string.gmatch('abc', '.') end\n"
+      "if type(r) == 'table' then for i = 1, n do r[#r + 1] = t[i] end end\n"
+      "return table.unpack(t, 1, n)\n" },
     { "make_instance_proxy",
       "local target = ...\n"
       "local proxy = {}\n"
@@ -2112,6 +2108,9 @@ const std::vector<std::pair<std::string, std::string>> kHelperDefs = {
       "mt.__tostring = function() return tostring(target) end\n"
       "rawset(proxy, '__ns_target', target)\n"
       "return setmetatable(proxy, mt)\n" },
+    { "alloc_array_shell",
+      "local n = ...\n"
+      "return table.create(n)\n" },
     { "str_b64_begin",
       "__bewst_me_bstr = {}\n"
       "return 0\n" },
@@ -2207,6 +2206,7 @@ bool EnsureEnvBuilt() {
     ResetDebugApiState();
     ResetInstanceApiState();
     ResetInstanceHooks();
+    ResetSignalsApiState();
     ResetDrawingOverlay();
 
     // 0) Persistent root table for C++-owned Lua values.
@@ -2238,6 +2238,26 @@ bool EnsureEnvBuilt() {
         return false;
     }
     g_lua.env = res[0].val;
+
+    // Expose the engine's real _G / shared tables through the real globals
+    // table so getrenv() matches what game scripts see.
+    if (g_lua.gt > 0x10000 && g_lua.L) {
+        uint64_t L = (uint64_t)g_lua.L;
+        uint64_t gs = SafeRd64(L + 0x20);
+        if (gs > 0x10000) {
+            TValue reg = *(TValue*)(gs + 0x620);
+            if (reg.tt == TT_TABLE && reg.val > 0x10000) {
+                std::vector<TValue> rr;
+                std::string e2;
+                RunSync("local gt, reg = ...\n"
+                        "local g = rawget(reg, 2)\n"
+                        "local s = rawget(reg, 4)\n"
+                        "if type(g) == 'table' then rawset(gt, '_G', g) end\n"
+                        "if type(s) == 'table' then rawset(gt, 'shared', s) end\n",
+                        "=ns_gt_fields", g_lua.gt, { tvObj(g_lua.gt, TT_TABLE), reg }, rr, e2);
+            }
+        }
+    }
 
     // 2) Lua helper closures used by native API functions.
     {

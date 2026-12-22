@@ -117,6 +117,32 @@ namespace RBXVM
         return PushInstanceFromSharedPtr((const void*)(udata + Udata::Data));
     }
 
+    static bool SafeReadWeakPtrPair(uint64_t addr, uint64_t& ptr, uint64_t& ctrl) {
+        ptr = ctrl = 0;
+        __try {
+            ptr = rd64(addr);
+            ctrl = rd64(addr + 8);
+            return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+
+    bool PushInstanceFromWeakPtr(uint64_t weakPtrAddr) {
+        if (weakPtrAddr < 0x10000) return false;
+        uint64_t ptr = 0, ctrl = 0;
+        if (!SafeReadWeakPtrPair(weakPtrAddr, ptr, ctrl)) return false;
+        if (ptr < 0x10000 || ctrl < 0x10000) return false;
+        try {
+            auto* wp = reinterpret_cast<const std::weak_ptr<void>*>(weakPtrAddr);
+            std::shared_ptr<void> sp = wp->lock();
+            if (!sp) return false;
+            return PushInstanceFromSharedPtr(&sp);
+        } catch (...) {
+            return false;
+        }
+    }
+
     ProtoClosure GetClosureInfo(const TValue& tv) {
         ProtoClosure out{};
         if (tv.tt != TT_FUNCTION || tv.val < 0x10000) return out;

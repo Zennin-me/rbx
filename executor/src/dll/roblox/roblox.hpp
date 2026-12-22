@@ -138,6 +138,7 @@ namespace RBXVM
     uint64_t GetGameInstance();
     bool PushInstanceFromUdata(uint64_t udata); // pushes using native PushInstance with shared_ptr from udata
     bool PushInstanceFromSharedPtr(const void* sharedPtr);
+    bool PushInstanceFromWeakPtr(uint64_t weakPtrAddr); // locks an engine std::weak_ptr<Instance>
 
     // Returns the closure/proto for a function TValue; for non-Lua closures proto is 0.
     ProtoClosure GetClosureInfo(const TValue& tv);

@@ -4,6 +4,7 @@
 #include "../roblox/roblox.hpp"
 #include "../roblox/reflection.hpp"
 #include "decompiler.hpp"
+#include "../logging/logging.hpp"
 #include "zstd.h"
 #include "Luau/Bytecode.h"
 #include "Luau/BytecodeUtils.h"
@@ -267,7 +268,10 @@ int __fastcall fn_decompile(void*) {
     if (!raw.empty()) DecodeScriptBytecode(raw, decoded, err);
     if (!decoded.empty()) {
         std::string perr;
-        if (!DecompileLuauBytecode(decoded, out, perr)) out.clear();
+        if (!DecompileLuauBytecode(decoded, out, perr)) {
+            logf("decompile parse failed: %s", perr.c_str());
+            out.clear();
+        }
     }
     if (out.empty()) {
         std::string source = ReadSourceProperty(*a);

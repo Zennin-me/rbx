@@ -23,6 +23,21 @@ std::string ReadStringArg(int index) {
     return ArgStr(index);
 }
 
+bool IsBlockedWriteExtension(const std::filesystem::path& p) {
+    static const wchar_t* const kBlocked[] = {
+        L".exe", L".com", L".scr", L".pif", L".cpl", L".msc", L".bat", L".cmd",
+        L".ps1", L".psd1", L".vbs", L".vbe", L".js", L".jse", L".wsf", L".wsh",
+        L".hta", L".scf", L".lnk", L".zip", L".rar", L".7z", L".cab", L".iso",
+        L".img", L".xml", L".msi", L".msp", L".reg", L".inf", L".url",
+    };
+    std::wstring ext = p.extension().wstring();
+    for (auto& c : ext) c = (wchar_t)towlower(c);
+    for (const wchar_t* blocked : kBlocked) {
+        if (ext == blocked) return true;
+    }
+    return false;
+}
+
 } // namespace
 
 int __fastcall fn_readfile(void*) {
@@ -31,8 +46,9 @@ int __fastcall fn_readfile(void*) {
     {
         std::lock_guard<std::mutex> lk(g_fsApiMutex);
         std::filesystem::path p;
-        if (!ResolvePath(in, p)) return FileResultError("invalid path");
-        if (!ReadFileAll(p, data, err)) return FileResultError(err);
+        if (!ResolvePath(in, p)) return RaiseLuaError("invalid path");
+        if (!ReadFileAll(p, data, err))
+            return RaiseLuaError(err.empty() ? "file not found" : err.c_str());
     }
     PushString(data);
     return 1;
@@ -46,6 +62,7 @@ int __fastcall fn_writefile(void*) {
         std::lock_guard<std::mutex> lk(g_fsApiMutex);
         std::filesystem::path p;
         if (!ResolvePath(in, p)) return RaiseLuaError("invalid path");
+        if (IsBlockedWriteExtension(p)) return RaiseLuaError("file extension is not allowed");
         std::error_code ec;
         if (std::filesystem::is_directory(p, ec)) return RaiseLuaError("path is a folder");
         if (!WriteFileAtomic(p, data, err))
@@ -62,6 +79,7 @@ int __fastcall fn_appendfile(void*) {
         std::lock_guard<std::mutex> lk(g_fsApiMutex);
         std::filesystem::path p;
         if (!ResolvePath(in, p)) return RaiseLuaError("invalid path");
+        if (IsBlockedWriteExtension(p)) return RaiseLuaError("file extension is not allowed");
         std::error_code ec;
         if (std::filesystem::is_directory(p, ec)) return RaiseLuaError("path is a folder");
         std::string existing;

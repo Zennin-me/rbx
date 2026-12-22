@@ -1,4 +1,5 @@
 #include "../vm/api.hpp"
+#include "../vm/closures.hpp"
 #include "../vm/call_helpers.hpp"
 #include "../crypto/crypto.hpp"
 #include "../filesystem/filesystem.hpp"
@@ -109,6 +110,28 @@ int __fastcall fn_isrbxactive(void*) {
     LRET(tvBool(active));
 }
 
+static uint64_t* CurrentIdentityTls();
+
+static void RawSetThreadIdentityFields(uint64_t L, int id, uint64_t caps) {
+    if (L > 0x10000) {
+        uint64_t es = SafeRd64(L + R::L_Extra);
+        if (es > 0x10000) {
+            __try {
+                *(volatile uint32_t*)(es + R::Extra_Identity) = (uint32_t)id;
+                *(volatile uint64_t*)(es + R::Extra_Capabilities) = caps;
+            } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+    }
+    uint64_t* tls = CurrentIdentityTls();
+    if (tls) {
+        __try {
+            *(volatile uint64_t*)(tls + 0) = (uint64_t)(uint32_t)id;
+            *(volatile uint64_t*)((uint64_t)tls + 0x20) = caps;
+            *(volatile uint64_t*)((uint64_t)tls + 0x28) = caps;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+}
+
 int __fastcall fn_getthreadidentity(void*) {
     uint64_t L = CurL();
     int id = 8;
@@ -120,8 +143,8 @@ int __fastcall fn_getthreadidentity(void*) {
     }
     if (!have && L > 0x10000) {
         uint64_t es = SafeRd64(L + R::L_Extra);
-        uint64_t v = 0;
-        if (es > 0x10000 && SafeReadU64(es + R::Extra_Identity, v) && v <= 1000000ULL)
+        uint32_t v = 0;
+        if (es > 0x10000 && SafeReadU32(es + R::Extra_Identity, v) && v <= 1000000u)
             id = (int)v;
     }
     LRET(tvNum((double)id));
@@ -130,9 +153,9 @@ int __fastcall fn_getthreadidentity(void*) {
 int __fastcall fn_setthreadidentity(void*) {
     double d = 8;
     if (ReadNumberArg(1, d)) {
-        if (!std::isfinite(d)) return RaiseLuaError("identity must be a finite number");
-        if (d < 0) d = 0;
-        if (d > 1000000) d = 1000000;
+        if (d != d) d = 8;
+        else if (d < 0) d = 0;
+        else if (d > 1000000) d = 1000000;
     }
     int id = (int)d;
     uint64_t L = CurL();
@@ -140,13 +163,8 @@ int __fastcall fn_setthreadidentity(void*) {
         std::lock_guard<std::mutex> lk(g_stateMutex);
         g_threadIdentity[L] = id;
     }
-    if (L > 0x10000) {
-        uint64_t es = SafeRd64(L + R::L_Extra);
-        if (es > 0x10000) {
-            SafeWriteU64(es + R::Extra_Identity, (uint64_t)(int64_t)id);
-            SafeWriteU64(es + R::Extra_Capabilities, CapsForIdentity(id));
-        }
-    }
+    uint64_t caps = (id >= 7) ? 0xFFFFFFFFFFFFFFFFULL : (0xFFFFFFFFFFFFFF00ULL | CapsForIdentity(id));
+    RawSetThreadIdentityFields(L, id, caps);
     return 0;
 }
 
@@ -195,7 +213,7 @@ static bool InstanceClassIs(const TValue* self, const char* want) {
 }
 
 // Stable mask pointer target for the internal raw_get_service closure.
-static uint64_t g_serviceCallCapsMask = R::FullCapabilities;
+static uint64_t g_serviceCallCapsMask = 0xFFFFFFFFFFFFFFFFULL;
 
 static uint64_t* CurrentIdentityTls() {
     if (!g_exe) return nullptr;
@@ -301,10 +319,22 @@ uint64_t g_patchedIndexClosure = 0;
 uint64_t g_patchedNamecallClosure = 0;
 uint64_t g_gameNamecallHook = 0;
 uint64_t g_gameIndexHook = 0;
+uint64_t g_instanceDirectAccessAddr = 0;
+uint64_t g_savedDirectIndex = 0;
+uint64_t g_savedDirectNewindex = 0;
+uint64_t g_savedDirectNamecall = 0;
 TValue g_httpGetClosure{};
 TValue g_httpPostClosure{};
 TValue g_gameUserdata{};
 TValue g_getServiceMethodClosure{};
+
+struct ReadonlySavedState {
+    uint8_t flags = 0;
+    uint8_t tmcache = 0;
+    uint64_t array = 0;
+};
+static std::mutex g_roStateMutex;
+static std::unordered_map<uint64_t, ReadonlySavedState> g_roSavedStates;
 
 bool IsGameArg(const TValue* tv) {
     if (!tv || tv->tt != TT_USERDATA) return false;
@@ -499,6 +529,24 @@ int __fastcall fn_ns_instance_index(void* Lv) {
     }
     if (!g_origInstanceIndexFn) return RaiseLuaError("instance index unavailable");
     typedef int (__fastcall *MetaFn)(void*);
+    if (keyIsString) {
+        uint64_t inst = 0;
+        if (RBXVM::TryGetInstance(*self, inst)) {
+            uint32_t oldFlags = 0;
+            uint64_t desc = ScriptableOverrideApply(inst, ks, oldFlags);
+            if (desc) {
+                int r = 0;
+                try {
+                    r = ((MetaFn)g_origInstanceIndexFn)(Lv);
+                } catch (...) {
+                    ScriptableOverrideRestore(desc, oldFlags);
+                    throw;
+                }
+                ScriptableOverrideRestore(desc, oldFlags);
+                return r;
+            }
+        }
+    }
     return ((MetaFn)g_origInstanceIndexFn)(Lv);
 }
 
@@ -559,12 +607,10 @@ int __fastcall fn_ns_set_game_namecall_hook(void*) {
     uint64_t prev = g_gameNamecallHook;
     if (!a || a->tt == TT_NIL) {
         g_gameNamecallHook = 0;
-        logf("set namecall hook nil prev=%llX", (unsigned long long)prev);
         LRET(tvNil());
     }
     if (a->tt != TT_FUNCTION) LRET(tvNil());
     g_gameNamecallHook = a->val;
-    logf("set namecall hook fn=%llX prev=%llX", (unsigned long long)g_gameNamecallHook, (unsigned long long)prev);
     if (prev > 0x10000) LRET(tvObj(prev, TT_FUNCTION));
     LRET(tvNil());
 }
@@ -610,6 +656,79 @@ static uint64_t ReadCurrentClosureSafe(uint64_t L) {
     return cl;
 }
 
+static uint64_t g_origDebugInfoFn = 0;
+static uint64_t g_patchedDebugInfoClosure = 0;
+
+// The engine's native debug.info is shared by every game script. Only take
+// over the call when a level resolves to the raw backup body of a hooked native
+// C closure: that frame is reported as the hooked target closure so debug.info
+// keeps observing the original closure identity while a hook is active. Every
+// other call goes straight to the native implementation.
+static bool DebugInfoArgLevel(const TValue* a, int& levelOut) {
+    if (!a) return false;
+    double d = 0;
+    if (a->tt == TT_NUMBER) {
+        memcpy(&d, &a->val, 8);
+    } else if (a->tt == TT_STRING) {
+        std::string s = ReadTString(a->val);
+        const char* start = s.c_str();
+        char* end = nullptr;
+        d = std::strtod(start, &end);
+        if (end == start) return false;
+        while (*end && std::isspace((unsigned char)*end)) ++end;
+        if (*end != '\0') return false;
+    } else {
+        return false;
+    }
+    if (d != d || d >= 2147483648.0 || d < 0.0) return false;
+    levelOut = (int)d;
+    return true;
+}
+
+static bool DebugInfoLevelNeedsOrigin(uint64_t L, int level) {
+    uint64_t ci = rd64(L + R::L_Ci);
+    uint64_t base = rd64(L + R::L_BaseCi);
+    if (!ci || !base || ci < base) return false;
+    uint64_t cur = ci;
+    for (int i = 0; i < level; ++i) {
+        if (cur <= base) return false;
+        cur -= R::Ci_Size;
+    }
+    uint64_t fslot = rd64(cur + R::Ci_Func);
+    if (fslot < 0x10000) return false;
+    TValue fv = *(TValue*)fslot;
+    if (fv.tt != TT_FUNCTION || fv.val < 0x10000) return false;
+    return GetNativeHookFrameOrigin(fv.val) != 0;
+}
+
+int __fastcall DebugInfoLevelTrampoline(void* Lv) {
+    uint64_t L = (uint64_t)Lv;
+    ApiCallGuard apiGuard(L);
+    if (!apiGuard.ok) {
+        typedef int (__fastcall *DbgInfo_t)(void*);
+        return g_origDebugInfoFn ? ((DbgInfo_t)g_origDebugInfoFn)(Lv) : 0;
+    }
+    struct CCallScope {
+        uint64_t prevL, prevTop;
+        CCallScope(uint64_t L) : prevL(g_cCallL), prevTop(g_cArgTop) {
+            g_cCallL = L;
+            g_cArgTop = rd64(L + R::L_Top);
+        }
+        ~CCallScope() {
+            g_cCallL = prevL;
+            g_cArgTop = prevTop;
+        }
+    } scope(L);
+    TValue* a1 = Arg(1);
+    int level = 0;
+    if (DebugInfoArgLevel(a1, level) && DebugInfoLevelNeedsOrigin(L, level)) {
+        ElevateThreadCaps(L, false);
+        return fn_debug_info(Lv);
+    }
+    typedef int (__fastcall *DbgInfo_t)(void*);
+    return g_origDebugInfoFn ? ((DbgInfo_t)g_origDebugInfoFn)(Lv) : 0;
+}
+
 int __fastcall InstanceMetaTrampoline(void* Lv) {
     uint64_t L = (uint64_t)Lv;
     ApiCallGuard apiGuard(L);
@@ -645,7 +764,25 @@ int __fastcall InstanceMetaTrampoline(void* Lv) {
     return r;
 }
 
+static void RestoreInstanceDirectAccess() {
+    if (g_instanceDirectAccessAddr <= 0x10000) return;
+    __try {
+        wr64(g_instanceDirectAccessAddr + 0x30, g_savedDirectIndex);
+        wr64(g_instanceDirectAccessAddr + 0x38, g_savedDirectNewindex);
+        wr64(g_instanceDirectAccessAddr + 0x40, g_savedDirectNamecall);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    g_instanceDirectAccessAddr = 0;
+    g_savedDirectIndex = 0;
+    g_savedDirectNewindex = 0;
+    g_savedDirectNamecall = 0;
+}
+
 void ResetInstanceHooks() {
+    {
+        std::lock_guard<std::mutex> lk(g_roStateMutex);
+        g_roSavedStates.clear();
+    }
+    RestoreInstanceDirectAccess();
     g_gameNamecallHook = 0;
     g_gameIndexHook = 0;
     g_httpGetClosure = tvNil();
@@ -654,6 +791,8 @@ void ResetInstanceHooks() {
     g_getServiceMethodClosure = tvNil();
     g_patchedIndexClosure = 0;
     g_patchedNamecallClosure = 0;
+    g_origDebugInfoFn = 0;
+    g_patchedDebugInfoClosure = 0;
 }
 
 static bool SafeWriteTV(uint64_t addr, TValue tv) {
@@ -663,6 +802,48 @@ static bool SafeWriteTV(uint64_t addr, TValue tv) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+}
+
+// Roblox compiles game scripts with GETUDATAKS/NAMECALLUDATA, which call the
+// VM's per-tag direct-access callbacks in global_State::udatadirect instead of
+// going through the metatable's __index/__namecall closures. Disable those
+// callbacks for the Instance userdata tag so the VM deoptimizes the opcodes to
+// GETTABLEKS/NAMECALL and routes through the trampolines installed below. The
+// entry is located by matching its copied __index metamethod TValue against the
+// Instance metatable's __index closure, so no build-specific offset is needed.
+static bool DisableInstanceDirectAccess(uint64_t L, uint64_t mtIndexClosure) {
+    if (L < 0x10000 || mtIndexClosure < 0x10000) return false;
+    uint64_t global = 0;
+    __try { global = rd64(L + 0x20); } __except (EXCEPTION_EXECUTE_HANDLER) { global = 0; }
+    if (global < 0x10000) return false;
+    uint64_t found = 0;
+    __try {
+        for (uint64_t off = 0x600; off < 0x8000; off += 8) {
+            uint64_t a = global + off;
+            if (rd64(a) != mtIndexClosure) continue;
+            if (rd32(a + 12) != TT_FUNCTION) continue;
+            if (rd32(a + 0x2C) != TT_FUNCTION) continue;
+            uint64_t indexFn = rd64(a + 0x30);
+            if (indexFn <= 0x10000) continue;
+            found = a;
+            break;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { found = 0; }
+    if (!found) {
+        logf("instance hooks: direct-access entry not found");
+        return false;
+    }
+    g_instanceDirectAccessAddr = found;
+    g_savedDirectIndex = rd64(found + 0x30);
+    g_savedDirectNewindex = rd64(found + 0x38);
+    g_savedDirectNamecall = rd64(found + 0x40);
+    wr64(found + 0x30, 0);
+    wr64(found + 0x38, 0);
+    wr64(found + 0x40, 0);
+    logf("instance hooks: direct access disabled at gs+0x%llX (idx=%llX nw=%llX nc=%llX)",
+         (unsigned long long)(found - global), (unsigned long long)g_savedDirectIndex,
+         (unsigned long long)g_savedDirectNewindex, (unsigned long long)g_savedDirectNamecall);
+    return true;
 }
 
 bool InstallInstanceHooks() {
@@ -709,6 +890,7 @@ bool InstallInstanceHooks() {
     g_patchedIndexClosure = mtIndex.val;
     RootLuaValue(mtIndex);
     wr64(mtIndex.val + R::Closure_CFn, (uint64_t)&InstanceMetaTrampoline);
+    DisableInstanceDirectAccess((uint64_t)g_lua.L, mtIndex.val);
     TValue httpGet = tvNil(), httpPost = tvNil();
     if (!CallHelper("rawget_key", { tvObj(g_lua.env, TT_TABLE), MakeString("ns_http_get") }, rr) || rr.empty()) {
         logf("instance hooks: ns_http_get missing");
@@ -765,6 +947,25 @@ bool InstallInstanceHooks() {
         logf("instance hooks: C index pointer unavailable");
         ResetInstanceHooks();
         return false;
+    }
+    // Patch the shared native debug.info closure so game scripts observe the
+    // original closure identity for frames running a hooked closure's backup.
+    {
+        if (CallHelper("rawget_key", { tvObj(g_lua.gt, TT_TABLE), MakeString("debug") }, rr) &&
+            !rr.empty() && rr[0].tt == TT_TABLE) {
+            TValue dbgTv = rr[0];
+            if (CallHelper("rawget_key", { dbgTv, MakeString("info") }, rr) &&
+                !rr.empty() && rr[0].tt == TT_FUNCTION && rr[0].val > 0x10000) {
+                uint64_t cl = rr[0].val;
+                if (rd8(cl + R::Closure_IsC) != 0) {
+                    uint64_t cur = rd64(cl + R::Closure_CFn);
+                    if (cur != (uint64_t)&DebugInfoLevelTrampoline) g_origDebugInfoFn = cur;
+                    g_patchedDebugInfoClosure = cl;
+                    RootLuaValue(rr[0]);
+                    wr64(cl + R::Closure_CFn, (uint64_t)&DebugInfoLevelTrampoline);
+                }
+            }
+        }
     }
     logf("instance hooks installed (namecall=%llX index=%llX/%llX)", (unsigned long long)wName,
          (unsigned long long)mtIndex.val, (unsigned long long)g_origInstanceIndexFn);
@@ -1054,8 +1255,43 @@ int __fastcall fn_setreadonly(void*) {
     bool ro = true;
     if (b && b->tt == TT_BOOL) ro = (uint32_t)b->val != 0;
     else if (b && b->tt == TT_NIL) ro = true;
-    uint8_t v = rd8(a->val + R::Table_Readonly);
-    wr8(a->val + R::Table_Readonly, ro ? (uint8_t)(v | 1) : (uint8_t)(v & ~1));
+    uint64_t p = a->val;
+    if (p < 0x10000) return 0;
+    uint8_t flags = rd8(p + R::Table_Readonly);
+    if (ro) {
+        // Re-freezing a metamethod table restores its inline metamethod cache
+        // (including executor-patched cached slots such as the Instance
+        // namecall wrapper). Plain tables use hash-based metamethod lookups.
+        bool restored = false;
+        {
+            std::lock_guard<std::mutex> lk(g_roStateMutex);
+            auto it = g_roSavedStates.find(p);
+            if (it != g_roSavedStates.end()) {
+                wr8(p + R::Table_Readonly, it->second.flags);
+                wr8(p + 0x07, it->second.tmcache);
+                g_roSavedStates.erase(it);
+                restored = true;
+            }
+        }
+        if (!restored) {
+            wr8(p + R::Table_Readonly, 0);
+            wr8(p + R::Table_Readonly, 1);
+            wr8(p + 0x07, 0);
+        }
+    } else {
+        if (flags & 2) {
+            std::lock_guard<std::mutex> lk(g_roStateMutex);
+            if (g_roSavedStates.find(p) == g_roSavedStates.end()) {
+                ReadonlySavedState st;
+                st.flags = flags;
+                st.tmcache = rd8(p + 0x07);
+                st.array = rd64(p + 0x28);
+                g_roSavedStates[p] = st;
+            }
+        }
+        wr8(p + R::Table_Readonly, 0);
+        wr8(p + 0x07, 0);
+    }
     return 0;
 }
 
