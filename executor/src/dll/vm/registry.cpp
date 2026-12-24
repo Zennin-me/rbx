@@ -63,7 +63,7 @@ const Reg kFuncs[] = {
     { "setconstant", fn_debug_setconstant }, { "setstack", fn_debug_setstack }, { "setupvalue", fn_debug_setupvalue },
     { "__ns_set_proto_mt", fn_ns_set_proto_mt }, { "__ns_proto_index", fn_ns_proto_index }, { "__ns_proto_info", fn_ns_proto_info },
     { "__ns_set_special_name", fn_ns_set_special_name },
-    { "__ns_elevate_thread", fn_ns_elevate_thread }, { "__ns_get_service", fn_ns_get_service },
+    { "__ns_elevate_thread", fn_ns_elevate_thread }, { "__ns_find_coregui", fn_ns_find_coregui }, { "__ns_get_service", fn_ns_get_service },
     { "__ns_service_caps_push", fn_ns_service_caps_push }, { "__ns_service_caps_pop", fn_ns_service_caps_pop },
     { "__ns_is_avatar_editor", fn_ns_is_avatar_editor },
     { "__ns_native_getrenv", fn_getrenv }, { "__ns_clean_getgenv", fn_ns_clean_getgenv }, { "__ns_set_clean_env", fn_ns_set_clean_env },

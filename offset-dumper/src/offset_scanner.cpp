@@ -1,4 +1,4 @@
-﻿#include "offset_scanner.hpp"
+#include "offset_scanner.hpp"
 
 #include "core/disasm.hpp"
 #include "self_discovery.hpp"
@@ -154,7 +154,7 @@ void prefill_layout_schema(OffsetsResult& o, u32 timestamp) {
     S("Identity.SharedScriptContext", 0x18);
     S("Identity.ExtraSpaceSourcePtr", 0x90);
     S("Identity.RobloxScriptCapability", 8);
-    S("Identity.FullCapabilities", 0x203FFFFFFFFFFF3FULL);
+    S("Identity.FullCapabilities", 0xFFFFFFFFFFFFFFFFULL);
     S("Identity.NamedCapabilities", 0x3FFFFFFFFFFF00ULL);
 
     // GlobalState.
@@ -1644,7 +1644,7 @@ bool write_offsets_header(const std::string& path, const OffsetsResult& r) {
     s << I2 << "const uintptr_t ExtraSpaceSourcePtr = " << hex_val(e.val("Identity.ExtraSpaceSourcePtr", 0x90)) << ";\n";
     s << I2 << "const uintptr_t ExtraSpaceSourceControl = ExtraSpaceSourcePtr ? ExtraSpaceSourcePtr + 0x8 : 0;\n";
     s << I2 << "const uint64_t  RobloxScriptCapability = " << e.val("Identity.RobloxScriptCapability", 8) << "ULL;\n";
-    s << I2 << "const uint64_t  FullCapabilities = " << hex_val(e.val("Identity.FullCapabilities", 0x203FFFFFFFFFFF3FULL)) << "ULL;\n";
+    s << I2 << "const uint64_t  FullCapabilities = " << hex_val(e.val("Identity.FullCapabilities", 0xFFFFFFFFFFFFFFFFULL)) << "ULL;\n";
     s << I2 << "const uint64_t  NamedCapabilities = " << hex_val(e.val("Identity.NamedCapabilities", 0x3FFFFFFFFFFF00ULL)) << "ULL;\n";
     s << "    }\n\n";
 

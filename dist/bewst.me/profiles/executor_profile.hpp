@@ -219,7 +219,7 @@ namespace R {
     inline constexpr uint32_t RemoteEventSignatureStride = 0x70U;
     inline constexpr uint32_t RemoteEventSignatureTypeOffset = 0x8U;
     inline constexpr uint32_t RaiseEventVftSlot = 0x18U;
-    inline constexpr uint64_t FullCapabilities = 0x203FFFFFFFFFFF3FULL;
+    inline constexpr uint64_t FullCapabilities = 0xFFFFFFFFFFFFFFFFULL;
     inline constexpr uint64_t ExecutorCapabilities = FullCapabilities & ~8ULL;
     inline constexpr uint64_t ThreadIdentity = 8ULL;
 }

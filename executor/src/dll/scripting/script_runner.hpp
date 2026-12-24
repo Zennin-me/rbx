@@ -14,6 +14,9 @@ void ClearTeleportQueue();
 std::vector<std::string> TakeTeleportQueue();
 std::vector<std::string> LoadQueuedScriptsFromDisk();
 void RemoveTeleportQueueFile();
+std::vector<std::string> LoadPendingTeleportScripts();
+size_t TeleportQueueCount();
+void ConsumeTeleportQueuePrefix(size_t count);
 
 // Execute every .lua/.luau/.txt file in %LOCALAPPDATA%\bewst.me\autoexec,
 // including subfolders (sorted deterministically, reparses skipped).

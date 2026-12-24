@@ -292,6 +292,65 @@ int __fastcall fn_ns_service_caps_pop(void*) {
     LRET(tvNil());
 }
 
+static bool ClassNameMatches(uint64_t obj, const char* want) {
+    bool match = false;
+    __try {
+        uint64_t desc = rd64(obj + 0x18);
+        if (desc >= 0x10000) {
+            uint64_t namePtr = rd64(desc + 0x8);
+            if (namePtr >= 0x10000) {
+                const char* s = (const char*)namePtr;
+                size_t i = 0;
+                while (want[i] && s[i] == want[i]) ++i;
+                match = (want[i] == '\0' && s[i] == '\0');
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        match = false;
+    }
+    return match;
+}
+
+static bool ReadChildRange(uint64_t dm, uint64_t& a, uint64_t& b) {
+    bool ok = false;
+    a = b = 0;
+    __try {
+        uint64_t cptr = rd64(dm + R::ChildrenOff);
+        if (cptr >= 0x10000) {
+            a = rd64(cptr);
+            b = rd64(cptr + 8);
+            ok = (a >= 0x10000 && b > a && b - a <= 0x20000);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = false;
+    }
+    return ok;
+}
+
+static bool PushInstanceFromPairNoThrow(const void* sharedPtrAddr) {
+    bool ok = false;
+    __try {
+        ok = EnsureLuaStack(CurL(), 4) && RBXVM::PushInstanceFromSharedPtr(sharedPtrAddr);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = false;
+    }
+    return ok;
+}
+
+int __fastcall fn_ns_find_coregui(void*) {
+    uint64_t dm = g_lua.dm;
+    if (dm < 0x10000) LRET(tvNil());
+    uint64_t a = 0, b = 0;
+    if (!ReadChildRange(dm, a, b)) LRET(tvNil());
+    for (uint64_t p = a; p + 16 <= b; p += 16) {
+        uint64_t obj = rd64(p);
+        if (obj < 0x10000) continue;
+        if (!ClassNameMatches(obj, "CoreGui")) continue;
+        if (PushInstanceFromPairNoThrow((const void*)p)) return 1;
+    }
+    LRET(tvNil());
+}
+
 int __fastcall fn_ns_get_service(void*) {
     TValue* inst = Arg(1);
     if (!inst || inst->tt != TT_USERDATA) LRET(tvNil());

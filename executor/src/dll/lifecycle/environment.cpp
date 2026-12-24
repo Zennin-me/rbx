@@ -318,6 +318,11 @@ do
         if __ns_service_caps_push then oldHi, oldLo, tlsPtr, engHi, engLo = __ns_service_caps_push() end
         local ok, res = pcall(rawGetService, self, name)
         if __ns_service_caps_pop then __ns_service_caps_pop(oldHi, oldLo, tlsPtr, engHi, engLo) end
+        if ok and res ~= nil then return res end
+        if name == "CoreGui" and type(__ns_find_coregui) == "function" then
+            local cok, cg = pcall(__ns_find_coregui)
+            if cok and cg ~= nil then return cg end
+        end
         if ok then return res end
         error(res, 0)
     end
@@ -1923,18 +1928,18 @@ const std::vector<std::pair<std::string, std::string>> kHelperDefs = {
       "return url, method, body, table.concat(h, '\\r\\n'), urlOk and '1' or '0'\n" },
     { "gethui_impl",
       "local ok, coreGui = pcall(function() return game:GetService('CoreGui') end)\n"
+      "if (not ok or not coreGui) and type(__ns_find_coregui) == 'function' then\n"
+      "  local fok, found = pcall(__ns_find_coregui)\n"
+      "  if fok and found then coreGui = found end\n"
+      "end\n"
       "if not ok or not coreGui then\n"
       "  local pok, players = pcall(function() return game:GetService('Players') end)\n"
       "  if pok and players then coreGui = players:FindFirstChildOfClass('PlayerGui') end\n"
       "end\n"
       "if not coreGui then return workspace end\n"
-      "local existing = coreGui:FindFirstChildOfClass('ScreenGui')\n"
-      "if existing then return existing end\n"
-      "local iok, gui = pcall(function() return Instance.new('ScreenGui') end)\n"
-      "if iok and gui then\n"
-      "  gui.Name = 'bewst.me'\n"
-      "  local muted, parentErr = pcall(function() gui.Parent = coreGui end)\n"
-      "  if not muted or gui.Parent == coreGui then return gui end\n"
+      "if type(__ns_find_coregui) == 'function' then\n"
+      "  local fok, cg = pcall(__ns_find_coregui)\n"
+      "  if fok and cg then return cg end\n"
       "end\n"
       "return coreGui\n" },
     { "get_user_agent", "return 'Roblox/WinInet'\n" },

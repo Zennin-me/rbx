@@ -51,6 +51,11 @@ bool g_postPending = false;
 uint32_t g_postGen = 0;
 uint64_t g_postSc = 0, g_postL = 0, g_postDm = 0;
 ULONGLONG g_postDue = 0;
+bool g_postAutoRan = false;
+bool g_postCaptured = false;
+std::vector<std::string> g_postQueue;
+ULONGLONG g_postLoadedSince = 0;
+constexpr ULONGLONG kTeleportStabilityMs = 8000;
 thread_local bool t_inMainDrain = false;
 
 void UpdateMtWorkFlagLocked() {
@@ -167,6 +172,14 @@ void ClearRuntimeStateLocked(const char* reason) {
     logf("context detach: %s (gen=%u sc=%llX L=%llX)", reason, g_lua.generation,
          (unsigned long long)g_lua.sc, (unsigned long long)(uint64_t)g_lua.L);
     g_lua.ready = false;
+    {
+        std::lock_guard<std::mutex> ml(g_mtMutex);
+        g_postPending = false;
+        g_postAutoRan = false;
+        g_postCaptured = false;
+        g_postQueue.clear();
+        g_postLoadedSince = 0;
+    }
     g_lua.L = nullptr;
     g_lua.sc = 0;
     g_lua.gt = 0;
@@ -200,38 +213,72 @@ void DetachState(const char* reason) {
     ClearRuntimeStateLocked(reason);
 }
 
-// Runs autoexec and the persisted teleport queue once after a short settle
-// window. Caller holds g_luaMutex and is on the game's main thread.
+bool QueryGameLoaded() {
+    if (!g_lua.ready || !g_lua.L || !g_lua.env) return false;
+    std::vector<TValue> res;
+    std::string err;
+    if (!RunSync("local ok, v = pcall(function() return game:IsLoaded() end); return ok and v == true",
+                 "=ns_game_loaded", g_lua.env, {}, res, err))
+        return false;
+    return !res.empty() && res[0].tt == TT_BOOL && (uint32_t)res[0].val != 0;
+}
+
+// Runs autoexec and the persisted teleport queue. The queue is only released
+// once the game reports loaded and the ScriptContext has stayed put for a
+// stability window, because Roblox/Phantom Forces can replace the context
+// several times during a teleport (onboarding/quarantine routing). Caller
+// holds g_luaMutex and is on the game's main thread. Returns true when post
+// work is finished, false when it must be polled again shortly.
 bool RunPostAttachBody(uint32_t generation, uint64_t sc, uint64_t L, uint64_t dm) {
     if (!g_lua.ready || !ValidateScriptContext(sc, L, dm)) {
         ClearRuntimeStateLocked("context changed before autoexec");
+        return true;
+    }
+    if (!g_postCaptured) {
+        g_postQueue = LoadPendingTeleportScripts();
+        g_postCaptured = true;
+        g_postLoadedSince = 0;
+        if (!g_postQueue.empty())
+            logf("tp handler pending %zu queued script(s) in gen=%u", g_postQueue.size(), generation);
+    }
+    if (!g_postAutoRan) {
+        int autoRan = RunAutoExecScripts();
+        if (autoRan > 0) logf("autoexec executed %d script(s)", autoRan);
+        g_postAutoRan = true;
+    }
+    if (g_postQueue.empty()) return true;
+    if (TeleportQueueCount() < g_postQueue.size()) {
+        logf("tp handler queue cleared before execution");
+        return true;
+    }
+    if (!QueryGameLoaded()) {
+        g_postLoadedSince = 0;
         return false;
     }
-    int autoRan = RunAutoExecScripts();
-    if (autoRan > 0) logf("autoexec executed %d script(s)", autoRan);
-
-    std::vector<std::string> queued = TakeTeleportQueue();
-    if (queued.empty()) queued = LoadQueuedScriptsFromDisk();
-    if (!queued.empty()) {
-        RemoveTeleportQueueFile();
-        logf("tp handler starting %zu queued script(s)", queued.size());
-        size_t executed = 0;
-        for (size_t i = 0; i < queued.size(); ++i) {
-            if (!g_lua.ready || !ValidateScriptContext(sc, L, dm)) {
-                logf("tp handler aborted after %zu script(s): context changed", executed);
-                ClearRuntimeStateLocked("context changed while running tp queue");
-                return false;
-            }
-            std::string err;
-            std::string nm = "=tp_queue_" + std::to_string(i);
-            if (RunUserScript(queued[i], nm.c_str(), err)) {
-                ++executed;
-            } else {
-                logf("tp queue script error: %s", err.c_str());
-            }
-        }
-        logf("tp handler executed %zu queued script(s) (generation=%u)", executed, generation);
+    ULONGLONG now = GetTickCount64();
+    if (!g_postLoadedSince) {
+        g_postLoadedSince = now;
+        logf("tp handler loaded, stabilizing gen=%u", generation);
     }
+    if (now - g_postLoadedSince < kTeleportStabilityMs) return false;
+    if (!g_lua.ready || !ValidateScriptContext(sc, L, dm)) {
+        ClearRuntimeStateLocked("context changed while stabilizing tp queue");
+        return true;
+    }
+    const size_t count = g_postQueue.size();
+    logf("tp handler starting %zu queued script(s)", count);
+    size_t executed = 0;
+    for (size_t i = 0; i < count; ++i) {
+        std::string err;
+        std::string nm = "=tp_queue_" + std::to_string(i);
+        if (RunUserScript(g_postQueue[i], nm.c_str(), err)) {
+            ++executed;
+        } else {
+            logf("tp queue script error: %s", err.c_str());
+        }
+    }
+    ConsumeTeleportQueuePrefix(count);
+    logf("tp handler executed %zu queued script(s) (generation=%u)", executed, generation);
     return true;
 }
 
@@ -303,6 +350,10 @@ void RunMainThreadWork() {
                 g_postL = (uint64_t)g_lua.L;
                 g_postDm = g_lua.dm;
                 g_postDue = GetTickCount64() + 600;
+                g_postAutoRan = false;
+                g_postCaptured = false;
+                g_postQueue.clear();
+                g_postLoadedSince = 0;
             }
             UpdateMtWorkFlagLocked();
         }
@@ -329,11 +380,21 @@ void RunMainThreadWork() {
         if (!g_lua.ready || !ValidateScriptContext(pSc, pL, pDm)) {
             if (HasRuntimeState()) ClearRuntimeStateLocked("context changed during attach settle");
         } else {
+            bool complete = true;
             try {
-                RunPostAttachBody(postGen, pSc, pL, pDm);
+                complete = RunPostAttachBody(postGen, pSc, pL, pDm);
             } catch (...) {
                 logf("post-attach exception generation=%u", postGen);
                 ClearRuntimeStateLocked("post-attach exception");
+            }
+            if (!complete && g_lua.ready && g_lua.generation == postGen &&
+                ValidateScriptContext(pSc, pL, pDm)) {
+                std::lock_guard<std::mutex> ml(g_mtMutex);
+                if (!g_postPending) {
+                    g_postPending = true;
+                    g_postDue = GetTickCount64() + 250;
+                    UpdateMtWorkFlagLocked();
+                }
             }
         }
     }
@@ -506,6 +567,11 @@ DWORD WINAPI PumpThread(LPVOID) {
                             g_initDone = false;
                             g_initBuilt = false;
                             g_initGen = gen;
+                            g_postPending = false;
+                            g_postAutoRan = false;
+                            g_postCaptured = false;
+                            g_postQueue.clear();
+                            g_postLoadedSince = 0;
                             UpdateMtWorkFlagLocked();
                         }
                     }

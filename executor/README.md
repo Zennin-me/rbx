@@ -189,7 +189,7 @@ folder (or in the repository's `executor\bin`), hosts the HTML/CSS/JS interface
 in WebView2, and wraps the CLI through a JSON bridge (`Services\AppBridge.cs`):
 
 - **Look & layout:** small, compact warm-graphite liquid-glass desktop shell
-  (920×610 default, resizable, minimum 780×540) — frameless rounded window,
+  (920??610 default, resizable, minimum 780??540) ??? frameless rounded window,
   translucent blurred panels with hairline borders, champagne accent (no neon
   glows), dimmed monochrome desktop background, custom b-dot brand glyph +
   `bewst.me` wordmark on the left, text-only navigation tabs with a sliding
@@ -203,18 +203,18 @@ in WebView2, and wraps the CLI through a JSON bridge (`Services\AppBridge.cs`):
   unsaved tabs; all animation is reduced/removed under
   `prefers-reduced-motion`.
 - **Background media:** choose any PNG, JPG, WEBP, GIF, BMP or AVIF from
-  Settings → Appearance (or the top-bar image button). Animated GIFs play live
+  Settings ??? Appearance (or the top-bar image button). Animated GIFs play live
   behind the glass. The file is copied to `%LOCALAPPDATA%\bewst.me\assets\` as
   `background.<ext>` and saved in `%LOCALAPPDATA%\bewst.me\config.json` together
-  with the Dim (0–90%), Blur (0–32 px), accent color (champagne default, ice,
+  with the Dim (0???90%), Blur (0???32 px), accent color (champagne default, ice,
   lavender, lime, rose, mono) and Developer mode flag. The default background
   is the monochrome/champagne `web\assets\default-bg.svg`.
 - **Script Editor (first page):** Workspace/AutoExec file browser on the left
   with filter box, refresh, per-folder create (`+`), collapsible folder groups
   (click a folder header to collapse/expand; state persists) and active-file
-  highlight; real multi-tab editing — `+` (or Ctrl+T) opens a new Untitled tab,
+  highlight; real multi-tab editing ??? `+` (or Ctrl+T) opens a new Untitled tab,
   tabs keep independent buffers/dirty dots/scroll positions, clicking a tab
-  switches instantly, `×` (or middle-click / Ctrl+W) closes a tab with a custom
+  switches instantly, `??` (or middle-click / Ctrl+W) closes a tab with a custom
   glass confirm dialog for unsaved changes, opening the same
   Workspace/AutoExec file reuses its existing tab, and the strip scrolls
   horizontally when many tabs are open; toolbar with Execute (F5), Save
@@ -231,7 +231,7 @@ in WebView2, and wraps the CLI through a JSON bridge (`Services\AppBridge.cs`):
   plus place/folder cards for the Myriad test place (`79035306837882`), the
   UNC/sUNC baseplate (`4483381587`), and the local workspace folder.
 - **Developer mode (Violations):** the Violations tab is hidden by default and
-  revealed by Settings → Appearance → Developer mode. When enabled it provides
+  revealed by Settings ??? Appearance ??? Developer mode. When enabled it provides
   Run Check, Simulate Self-Test, Auto-Watch (2.5 s), stat cards (Verdict,
   Violations, Patch Table Matches, Target), findings list, structured Check
   Summary, and Finding Detail with evidence. The TP handler remains active at
@@ -306,7 +306,7 @@ solver over the target's lookup tables. Short payloads auto-validate.
   `L+0x10` (identity `+0x58`, capabilities `+0x80`), effective capabilities at
   `exe+R::EffectiveCaps`, Proto capability pointer at `proto+0x70`, and default
   null-Proto mask at `exe+R::DefaultCapsMask`. Threads receive identity 8 with
-  mask `0x203FFFFFFFFFFF3F`.
+  mask `0xFFFFFFFFFFFFFFFF`.
 
 ### Teleport / re-init handler and game-swap stability
 
@@ -322,11 +322,26 @@ Luau heap during teleports and game swaps.
 
 `queue_on_teleport` mirrors queued scripts into
 `%LOCALAPPDATA%\bewst.me\teleport_queue.txt` (base64 lines) and memory. When a
-new `ScriptContext`/Lua state is detected the pump waits for
-`DataModel.GameLoaded` and a settle window, then the main-thread hook builds a
-fresh environment, runs autoexec and the teleport queue once. If the in-memory
-queue is non-empty it takes precedence (preventing duplicate execution after an
-in-process teleport); the disk file is the fallback after a fresh process launch.
+new `ScriptContext`/Lua state is detected the pump waits for `DataModel` load,
+then the main-thread hook builds a fresh environment and runs autoexec. The
+teleport queue is released only after `game:IsLoaded()` stays true and the same
+ScriptContext remains active for an 8-second stability window, because Roblox
+and Phantom Forces can replace the context several times during one teleport
+(old server, loading/onboarding/quarantine hops, final server). The queue is
+tracked by prefix count, so entries that existed at attach are consumed while
+anything newly queued during the same generation is preserved; if the context
+changes during stabilization the persisted/memory queue is retried on the next
+generation. If the in-memory queue is non-empty it takes precedence (preventing
+duplicate execution after an in-process teleport); the disk file is the
+fallback after a fresh process launch.
+
+`getfflag`/`setfflag` keep `DebugRunParallelLuaOnMainThread` as an executor-side
+logical flag: setting it returns true and persists for the process while the
+engine flag is forced off, preventing Phantom Forces client module load failures
+on servers reached by teleport. `game:GetService("CoreGui")` and `gethui()` fall
+back to locating the real `CoreGui` instance through the DataModel child list
+when the engine call is capability-gated, pushing it with the corrected
+`PushInstance` RVA for this build.
 
 During a swap the old Lua state can keep running teardown callbacks briefly.
 Executor C closures and the Instance `__index` trampoline verify the calling
@@ -340,8 +355,8 @@ correctly without leaving stale `lua_State` pointers on the main thread.
 
 Verified with an active `Heartbeat` callback (calling `getgenv()`/`readfile()`
 and updating state) plus a `task.spawn` loop across three consecutive teleports
-(`79035306837882` ↔ `189707`) and a `game:Shutdown()` + protocol rejoin: the
-client stayed alive through generations 1–6 and reattached after each switch.
+(`79035306837882` ??? `189707`) and a `game:Shutdown()` + protocol rejoin: the
+client stayed alive through generations 1???6 and reattached after each switch.
 Default `rbx-exec inject` launches the pinned client at `roblox://home` (place
 `0`) rather than forcing place `189707`; joining a place from home reinitializes
 to generation 2 cleanly.
@@ -400,7 +415,7 @@ client to exit before injection. The default remains the known-good
   camera with the HumanoidRootPart (`camX -41.71 -> -16.71`, same as `hrpX`).
 * **Game swaps / teleports:** repeated game swaps with active callbacks stay
   attached (three teleports across `79035306837882` and `189707` plus
-  `game:Shutdown()` and protocol rejoin; generations 1–6 initialized without a
+  `game:Shutdown()` and protocol rejoin; generations 1???6 initialized without a
   crash). Default launch opens Roblox home instead of place `189707`.
 * **TP handler:** one queued script executed once after a fresh relaunch;
   queue marker written and log shows `tp handler executed 1 queued script(s)`.

@@ -57,7 +57,7 @@ inline constexpr uint32_t ChildrenOff   = 0x70;
 // RobloxExtraSpace layout (0.751).
 inline constexpr uint32_t Extra_Identity      = 0x58;
 inline constexpr uint32_t Extra_Capabilities  = 0x80;
-inline constexpr uint64_t FullCapabilities    = 0x203FFFFFFFFFFF3FULL;
+inline constexpr uint64_t FullCapabilities    = 0xFFFFFFFFFFFFFFFFULL;
 inline constexpr uint64_t ExecutorCapabilities = FullCapabilities & ~8ULL; // Full minus RobloxScriptCapability
 inline constexpr uint64_t ThreadIdentity      = 8;
 

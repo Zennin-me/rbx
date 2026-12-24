@@ -202,6 +202,41 @@ std::vector<std::string> TakeTeleportQueue() {
     return out;
 }
 
+std::vector<std::string> LoadPendingTeleportScripts() {
+    std::vector<std::string> out;
+    {
+        std::lock_guard<std::mutex> lk(g_stateMutex);
+        out = g_teleportQueue;
+    }
+    if (!out.empty()) return out;
+    auto disk = LoadQueuedScriptsFromDisk();
+    if (!disk.empty()) {
+        std::lock_guard<std::mutex> lk(g_stateMutex);
+        if (g_teleportQueue.empty()) g_teleportQueue = disk;
+        out = g_teleportQueue;
+    }
+    return out;
+}
+
+size_t TeleportQueueCount() {
+    std::lock_guard<std::mutex> lk(g_stateMutex);
+    return g_teleportQueue.size();
+}
+
+void ConsumeTeleportQueuePrefix(size_t count) {
+    std::vector<std::string> remaining;
+    bool empty = false;
+    {
+        std::lock_guard<std::mutex> lk(g_stateMutex);
+        if (count >= g_teleportQueue.size()) g_teleportQueue.clear();
+        else g_teleportQueue.erase(g_teleportQueue.begin(), g_teleportQueue.begin() + (std::ptrdiff_t)count);
+        empty = g_teleportQueue.empty();
+        if (!empty) remaining = g_teleportQueue;
+    }
+    if (empty) DeleteQueueFile();
+    else PersistQueueSnapshot(remaining);
+}
+
 void RemoveTeleportQueueFile() { DeleteQueueFile(); }
 
 std::vector<std::string> LoadQueuedScriptsFromDisk() {

@@ -99,8 +99,10 @@ namespace RBXVM
     }
 
     bool PushInstanceFromSharedPtr(const void* sharedPtr) {
+        // version-c1f9d027352b4852 (0.751.0.7511602): PushInstance shifted
+        // from the 43c2 profile's 0x1FFD560 to 0x1FFD5A0.
         typedef void (__fastcall *PushInstance_t)(void* L, const void* sp);
-        auto fn = (PushInstance_t)(g_exe + 0x1FFD560);
+        auto fn = (PushInstance_t)(g_exe + 0x1FFD5A0);
         uint64_t L = CurL();
         uint64_t before = rd64(L + R::L_Top);
         __try {

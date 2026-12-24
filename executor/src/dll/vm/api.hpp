@@ -131,6 +131,7 @@ int __fastcall fn_ns_http_poll(void*);
 int __fastcall fn_getfpscap(void*);
 int __fastcall fn_clearteleportqueue(void*);
 int __fastcall fn_ns_elevate_thread(void*);
+int __fastcall fn_ns_find_coregui(void*);
 int __fastcall fn_ns_get_service(void*);
 int __fastcall fn_ns_service_caps_push(void*);
 int __fastcall fn_ns_service_caps_pop(void*);

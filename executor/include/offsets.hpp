@@ -124,7 +124,7 @@ namespace Offsets
         const uintptr_t ExtraSpaceSourcePtr = 0x90;
         const uintptr_t ExtraSpaceSourceControl = ExtraSpaceSourcePtr ? ExtraSpaceSourcePtr + 0x8 : 0;
         const uint64_t  RobloxScriptCapability = 8ULL;
-        const uint64_t  FullCapabilities = 0x203FFFFFFFFFFF3FULL;
+        const uint64_t  FullCapabilities = 0xFFFFFFFFFFFFFFFFULL;
         const uint64_t  NamedCapabilities = 0x3FFFFFFFFFFF00ULL;
     }
 

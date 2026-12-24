@@ -1,9 +1,12 @@
 #include "../vm/api.hpp"
 #include "../vm/lua.hpp"
 #include <Windows.h>
+#include <atomic>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -60,10 +63,10 @@ void CollectBucketNodes(uint64_t tail, uint64_t head, std::vector<uint64_t>& nod
     if (tail < 0x10000 && head < 0x10000) return;
     uint64_t pending[64];
     int np = 0;
+    std::unordered_set<uint64_t> seen;
     auto push = [&](uint64_t n) {
         if (n < 0x10000 || np >= 64) return;
-        for (int i = 0; i < np; ++i) if (pending[i] == n) return;
-        for (uint64_t x : nodes) if (x == n) return;
+        if (!seen.insert(n).second) return;
         pending[np++] = n;
     };
     push(tail);
@@ -181,6 +184,7 @@ bool EngineGetFlag(const std::string& fullName, std::string& value) {
 }
 
 bool ResolveFlagName(const std::string& name, std::string& fullName) {
+    if (name.empty()) return false;
     static const char* kPrefixes[] = {
         "FFlag", "DFFlag", "FInt", "DFInt", "FString", "DFString", "FLog", "DFLog", "SFFlag", "SFInt"
     };
@@ -218,6 +222,34 @@ const char* FlagTypeName(uint32_t t) {
     return "unknown";
 }
 
+// PhantomWare uses DebugRunParallelLuaOnMainThread as a cross-teleport marker:
+// it sets the flag before queueing a teleport and checks it on the destination
+// server. Enabling the real engine flag makes Phantom Forces' client module
+// loader fail on the destination server (ContentInterface/PlayerDataUtils
+// require errors), so keep the engine value off and persist the logical value
+// in the executor process instead.
+std::atomic<int> g_virtualDebugRunParallel{-1};
+
+bool IsDebugRunParallelFlag(const std::string& full) {
+    std::string lower;
+    lower.reserve(full.size());
+    for (unsigned char c : full) lower.push_back((char)std::tolower(c));
+    return lower == "debugrunparallelluaonmainthread" ||
+           lower == "fflagdebugrunparallelluaonmainthread";
+}
+
+bool ForceEngineFlagFalse(const std::string& full) {
+    FlagNodeRef ref;
+    if (!FindFlagNodeRaw(full, ref)) return false;
+    DescriptorInfo di;
+    if (!ReadDescriptor(ref.desc, di) || di.vtable < 0x10000) return false;
+    void* setter = (void*)S64(di.vtable + 0x20);
+    if (!setter) return false;
+    std::string value = "False";
+    std::string fallback;
+    return CallSetterPOD(setter, (void*)ref.desc, &value, &fallback);
+}
+
 } // namespace
 
 int __fastcall fn_getfflag(void*) {
@@ -231,6 +263,13 @@ int __fastcall fn_getfflag(void*) {
     if (!ResolveFlagName(name, full) || !EngineGetFlag(full, value)) {
         std::string msg = "getfflag: unknown flag \"" + name + "\"";
         return RaiseLuaError(msg.c_str());
+    }
+    if (IsDebugRunParallelFlag(full)) {
+        int logical = g_virtualDebugRunParallel.load(std::memory_order_acquire);
+        if (logical >= 0) {
+            PushString(logical ? "true" : "false");
+            return 1;
+        }
     }
     PushString(value);
     return 1;
@@ -281,6 +320,15 @@ int __fastcall fn_setfflag(void*) {
         value = buf;
     } else {
         value = ReadTString(v->val);
+    }
+    if (IsDebugRunParallelFlag(full)) {
+        std::string lower;
+        lower.reserve(value.size());
+        for (unsigned char c : value) lower.push_back((char)std::tolower(c));
+        bool on = (lower == "true" || lower == "1");
+        g_virtualDebugRunParallel.store(on ? 1 : 0, std::memory_order_release);
+        ForceEngineFlagFalse(full);
+        LRET(tvBool(true));
     }
     FlagNodeRef ref;
     if (!FindFlagNodeRaw(full, ref)) LRET(tvBool(false));
