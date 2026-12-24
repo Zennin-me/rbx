@@ -12,7 +12,23 @@ if (-not (Test-Path $vcvars)) {
 }
 if (-not (Test-Path $vcvars)) { throw "Visual Studio vcvars64.bat not found" }
 $src = Join-Path $PSScriptRoot "src\violation_reader.cpp"
-$inc = Join-Path (Split-Path $PSScriptRoot -Parent) "offset-dumper\out\version-43c2aca1168645f1"
+$repo = Split-Path $PSScriptRoot -Parent
+$dumpRoot = Join-Path $repo "offset-dumper\out"
+# patches.hpp comes from a dumper run when one exists; on a fresh clone the
+# headers synced into executor\include are the ones the DLL was built against.
+$versionFile = Join-Path $repo "executor\include\profile_version.txt"
+$inc = $null
+$candidates = @()
+if (Test-Path $versionFile) {
+    $profileVersion = (Get-Content $versionFile -Raw).Trim()
+    if ($profileVersion) { $candidates += (Join-Path $dumpRoot $profileVersion) }
+}
+$candidates += (Join-Path $dumpRoot "version-43c2aca1168645f1")
+$candidates += (Join-Path $repo "executor\include")
+foreach ($candidate in $candidates) {
+    if ((Test-Path (Join-Path $candidate "patches.hpp")) -and (Test-Path (Join-Path $candidate "executor_profile.hpp"))) { $inc = $candidate; break }
+}
+if (-not $inc) { throw "patches.hpp + executor_profile.hpp not found in offset-dumper\out or executor\include" }
 $objDir = Join-Path $env:TEMP "bewst.me-build\obj"
 New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 $obj = Join-Path $objDir "violation_reader.obj"

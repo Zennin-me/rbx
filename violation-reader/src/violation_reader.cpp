@@ -1,5 +1,5 @@
-// bewst.me Violation Reader - detects anti-cheat/detection artifacts for
-// Roblox 0.751.0.7511594 (version-43c2aca1168645f1).
+// bewst.me Violation Reader - detects anti-cheat/detection artifacts for the
+// Roblox client pinned in executor_profile.hpp.
 #define NOMINMAX
 #include <Windows.h>
 #include <TlHelp32.h>
@@ -23,6 +23,7 @@
 #include <ctime>
 
 #include "patches.hpp"
+#include "executor_profile.hpp"
 
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "version.lib")
@@ -30,8 +31,10 @@
 
 namespace fs = std::filesystem;
 
-static const wchar_t* kExpectedVersion = L"version-43c2aca1168645f1";
-static const wchar_t* kExpectedFileVersion = L"0.751.0.7511594";
+// Pinned by the synced profile, so the reader, the patch table and the DLL can
+// never disagree about which client they describe.
+static const wchar_t* kExpectedVersion = Target::kVersion;
+static const wchar_t* kExpectedFileVersion = Target::kRobloxVersion;
 static const char* kToolName = "bewst.me Violation Reader";
 static const char* kToolVersion = "1.0";
 

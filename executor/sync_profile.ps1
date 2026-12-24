@@ -84,6 +84,18 @@ if (-not $selected) {
     }
 }
 if (-not $selected) {
+    # offset-dumper\out is build output and never ships, so a fresh clone has no
+    # dump to sync from. The headers in executor\include are the profile the
+    # deployed build was compiled against; reuse them and say so rather than
+    # failing the whole build.
+    $versionFile = Join-Path $includeDir "profile_version.txt"
+    if ((Test-ProfileComplete $includeDir) -and (Test-PatchesComplete $includeDir) -and (Test-Path $versionFile)) {
+        $selected = (Get-Content $versionFile -Raw).Trim()
+        Write-Host "[!] no dump in $outRoot - building against the checked-in profile $selected"
+        Write-Host "[!] run offset-dumper\bin\dumper.exe with Roblox running to refresh offsets"
+    }
+}
+if (-not $selected) {
     throw "No complete executor profile found in $outRoot. Run offset-dumper\bin\dumper.exe with Roblox running, then re-run."
 }
 

@@ -66,7 +66,7 @@ const char* kRegisterHelper =
 const char* kStoreRoot =
     "local a = table.pack(...); rawset(a[1], '__bewst_me_root', a[2]); return true";
 
-static const char* kBootstrap = R"NSLUA(
+static const char* kBootstrapChunk1 = R"NSLUA(
 local realGame = game
 local nativeTaskSpawn = task.spawn
 local nativeTaskDefer = task.defer
@@ -314,7 +314,8 @@ do
             end
             if id < 6 then return nil end
         end
-        local oldHi, oldLo, tlsPtr, engHi, engLo = 0, 0, 0, 0, 0
+        local oldHi, oldLo, tlsPtr, engHi, engLo = 0, 0, 0, 0, 0)NSLUA";
+static const char* kBootstrapChunk2 = R"NSLUA(
         if __ns_service_caps_push then oldHi, oldLo, tlsPtr, engHi, engLo = __ns_service_caps_push() end
         local ok, res = pcall(rawGetService, self, name)
         if __ns_service_caps_pop then __ns_service_caps_pop(oldHi, oldLo, tlsPtr, engHi, engLo) end
@@ -543,7 +544,8 @@ if lrm_load_script == nil then
             error("lrm_load_script expects a loader id string", 2)
         end
         local src, err = game:HttpGet("https://api.luarmor.net/files/v3/loaders/" .. hash .. ".lua")
-        if type(src) ~= "string" or #src == 0 then
+        if type(src) ~= "string" or #src == 0 then)NSLUA";
+static const char* kBootstrapChunk3 = R"NSLUA(
             error("Luarmor loader download failed: " .. tostring(err), 2)
         end
         local callerEnv = getfenv(2)
@@ -790,7 +792,8 @@ do
         function ev:Once(fn)
             local conn
             conn = self:Connect(function(...)
-                if conn then conn:Disconnect() end
+                if conn then conn:Disconnect() end)NSLUA";
+static const char* kBootstrapChunk4 = R"NSLUA(
                 fn(...)
             end)
             return conn
@@ -1037,7 +1040,8 @@ do
     end
 
     local function isUnderCoreService(v)
-        local ok, coreGui = pcall(function() return realGame.CoreGui end)
+        local ok, coreGui = pcall(function() return realGame.CoreGui end))NSLUA";
+static const char* kBootstrapChunk5 = R"NSLUA(
         if ok and coreGui then
             local okd, d = pcall(function() return v:IsDescendantOf(coreGui) end)
             if okd and d then return true end
@@ -1278,7 +1282,8 @@ do
     local function signalInfo(sig)
         if typeof(sig) ~= "RBXScriptSignal" then return nil end
         local ok, inst, eventName, className = pcall(__ns_signal_info, sig)
-        if not ok or typeof(inst) ~= "Instance" or type(eventName) ~= "string" then return nil end
+        if not ok or typeof(inst) ~= "Instance" or type(eventName) ~= "string" then return nil end)NSLUA";
+static const char* kBootstrapChunk6 = R"NSLUA(
         return inst, eventName, className
     end
     local function signalIsReplicable(inst, eventName, className)
@@ -1466,7 +1471,8 @@ do
             add("Texture", "Texture", "string")
             add("Transparency", "Transparency", "float")
             add("Color3", "Color3", "Color3")
-            if inst:IsA("Decal") then add("Face", "Face", "token") end
+            if inst:IsA("Decal") then add("Face", "Face", "token") end)NSLUA";
+static const char* kBootstrapChunk7 = R"NSLUA(
         end
         if inst:IsA("Sound") then
             add("SoundId", "SoundId", "string")
@@ -1679,7 +1685,8 @@ do
     local function actorThreadState()
         local co = coroutine.running()
         local st = actorThreadStates[co]
-        if not st then st = { parallel = false }; actorThreadStates[co] = st end
+        if not st then st = { parallel = false }; actorThreadStates[co] = st end)NSLUA";
+static const char* kBootstrapChunk8 = R"NSLUA(
         return st
     end
     function isparallel()
@@ -1944,6 +1951,13 @@ do
     end
 end
 )NSLUA";
+// MSVC rejects a single string literal over 16380 bytes, so the bootstrap is// stored in chunks and joined once on first use.
+static const std::string& BootstrapSource() {
+    static const std::string source =
+        std::string(kBootstrapChunk1) + kBootstrapChunk2 + kBootstrapChunk3 + kBootstrapChunk4 + kBootstrapChunk5 + kBootstrapChunk6 + kBootstrapChunk7 + kBootstrapChunk8;
+    return source;
+}
+
 
 const std::vector<std::pair<std::string, std::string>> kHelperDefs = {
     { "http_identity",
@@ -2403,7 +2417,7 @@ bool EnsureEnvBuilt() {
     RBXVM::InitRobloxBridge();
     {
         std::vector<TValue> br;
-        if (!RunSync(kBootstrap, "=ns_bootstrap", g_lua.env, {}, br, err))
+        if (!RunSync(BootstrapSource(), "=ns_bootstrap", g_lua.env, {}, br, err))
             logf("bootstrap failed: %s", err.c_str());
         else
             logf("bootstrap ok");

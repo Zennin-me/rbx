@@ -1,6 +1,18 @@
 @echo off
 setlocal enabledelayedexpansion
-call "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" >nul
+set VCVARS=
+for %%p in (
+  "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"
+  "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
+  "C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvars64.bat"
+  "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+  "C:\Program Files\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+) do if not defined VCVARS if exist %%p set "VCVARS=%%~p"
+if not defined VCVARS (
+  echo [-] vcvars64.bat not found under Program Files\Microsoft Visual Studio
+  exit /b 1
+)
+call "%VCVARS%" >nul
 if errorlevel 1 exit /b %errorlevel%
 set ROOT=%~dp0..
 pushd "%ROOT%" >nul
