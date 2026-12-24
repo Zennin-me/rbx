@@ -20,11 +20,6 @@
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
   </ItemGroup>
   <ItemGroup>
-    <EmbeddedResource Include="Resources\UNC.luau" LogicalName="bewst.me.Resources.UNC.luau" />
-    <EmbeddedResource Include="Resources\sUNC.luau" LogicalName="bewst.me.Resources.sUNC.luau" />
-    <EmbeddedResource Include="Resources\Myriad.luau" LogicalName="bewst.me.Resources.Myriad.luau" />
-  </ItemGroup>
-  <ItemGroup>
     <Content Include="web\**\*.*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>

@@ -77,8 +77,8 @@ executor/
     Program.cs, GeneratedProfile.g.cs
     Forms/MainForm.cs               frameless shell, WebView2 host, drag/resize, JSON message pump
     Services/AppBridge.cs           file/editor/queue/violations/log/version/background bridge
+                                    + ScriptBlox search/trending/detail proxy + URL script fetch
     Services/ExecutorService.cs     rbx-exec.exe process wrapper
-    Resources/                      embedded Script Hub suites (UNC, sUNC, Myriad)
     web/index.html, styles.css, app.js
                                     compact liquid-glass UI (top-right nav: Editor, Hub,
                                     Logs; Violations hidden behind Developer mode; Settings)
@@ -223,13 +223,25 @@ in WebView2, and wraps the CLI through a JSON bridge (`Services\AppBridge.cs`):
   line numbers, syntax highlighting, active-line highlight, Tab/Enter
   auto-indent, split terminal output colored by message type with line-arrival
   motion, and cursor/status bar.
-- **Script Hub:** index-style list panels (single glass panel per section with
-  hairline-divided rows, small color dot for identity, title/description on the
-  left and Load/Run or Launch actions on the right; no card grid, icon tiles, or
-  decorative kickers) for the bundled smoke test, UNC environment
-  check (83 checks), sUNC test (84 checks), and Myriad 2.4.0 suite (Load / Run),
-  plus place/folder cards for the Myriad test place (`79035306837882`), the
-  UNC/sUNC baseplate (`4483381587`), and the local workspace folder.
+- **Script Hub (ScriptBlox-powered):** card-grid library backed live by the
+  ScriptBlox API — `/api/script/trending` for the Trending row,
+  `/api/script/fetch` for browsing, `/api/script/search` for keyword search,
+  and `/api/script/:id` for details, tags, owner and full source. The GUI
+  bridge (`scriptbloxScripts`, `scriptbloxTrending`, `scriptbloxDetail`)
+  normalizes responses and handles timeouts/errors; no premade scripts are
+  bundled in the GUI. Search is debounced (Enter applies immediately, Ctrl+K
+  focuses), pagination walks `totalPages`, and filter chips expose ScriptBlox
+  parameters (Verified, Keyless, Unpatched, Universal, Free, Paid) alongside
+  sort options (Most viewed, Most liked, Recently updated, Newest). Cards show
+  ScriptBlox metadata badges/views/executes/likes plus local usage; Details
+  opens a glass preview with tags, stats, source preview, Reload, Run, Load in
+  Editor, Queue, Copy source and local favorites (stored in localStorage by
+  script id). Loading/Running fetches the full source through the detail
+  endpoint, and Refresh reloads feed + trending. A separate Load URL bar fetches
+  any raw Lua/Luau URL (GitHub blob links normalized to raw) straight into the
+  editor without adding it to the library. Place/folder rows launch the Myriad
+  test place (`79035306837882`), the UNC/sUNC baseplate (`4483381587`), or open
+  the local workspace/project folders.
 - **Developer mode (Violations):** the Violations tab is hidden by default and
   revealed by Settings ??? Appearance ??? Developer mode. When enabled it provides
   Run Check, Simulate Self-Test, Auto-Watch (2.5 s), stat cards (Verdict,
@@ -383,12 +395,11 @@ client to exit before injection. The default remains the known-good
   injection, and core camera scripts keep running.
 * `eval`: `Instance.new('Part').ClassName == "Part"`, identity `8`,
   `Players.LocalPlayer` (`ZeninKawaii`).
-* **UNC:** 83/83 (100%), 0 missing aliases, both via the faithful harness and
-  when the bundled Script Hub resource is executed directly. Covers filesystem,
-  closures, hooking, debug, instances, script inspection, Drawing, and
-  WebSocket tests.
-* **sUNC:** 84/84 (100%), 0 failed tests, both via the faithful harness and when
-  executed directly. Covers `getrenv` iteration, `getinstances` (<= 6000),
+* **UNC:** 83/83 (100%), 0 missing aliases via the faithful harness. Covers
+  filesystem, closures, hooking, debug, instances, script inspection, Drawing,
+  and WebSocket tests (suites live under `tests/harness/`).
+* **sUNC:** 84/84 (100%), 0 failed tests via the faithful harness. Covers
+  `getrenv` iteration, `getinstances` (<= 6000),
   `loadstring`, `debug.get*`, `hookfunction`/`clonefunction`/`newcclosure`,
   `getsenv`, `getscripts`, `getscriptbytecode`, `getscripthash`, `cache.*`,
   `Drawing`, and `WebSocket.connect`.
@@ -481,7 +492,8 @@ client to exit before injection. The default remains the known-good
   real closure loader. The 0.751 client also has limited C-side coverage for
   arbitrary game-specific hidden properties; known Myriad/UNC/sUNC cases are
   handled.
-* **Test gaps:** validation covers the suites above, the bundled Script Hub
-  runners, camera attachment, and violation-reader regression; it is not a
+* **Test gaps:** validation covers the suites above under `tests/harness/`,
+  ScriptBlox hub bridge endpoints (search/fetch/trending/detail and error
+  handling), camera attachment, and violation-reader regression; it is not a
   guarantee for every third-party script, every Roblox service, or long-duration
   soak/teleport churn.

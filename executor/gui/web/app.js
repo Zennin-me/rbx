@@ -168,7 +168,7 @@
 
   function refreshActionButtons() {
     const busy = state.busy > 0;
-    $$('[data-hub-run], [data-launch-place], #runBtn, #attachBtn, #launchPinnedBtn').forEach((b) => { b.disabled = busy; });
+    $$('[data-hub-action="run"], [data-hub-action="load"], #hubDetailRun, #hubDetailLoad, #hubDetailQueue, #hubUrlFetch, [data-launch-place], #runBtn, #attachBtn, #launchPinnedBtn').forEach((b) => { b.disabled = busy; });
     $$('.v-launch').forEach((b) => { b.disabled = busy; });
     const vBusy = busy || state.watchBusy;
     $('#checkBtn').disabled = vBusy;
@@ -1006,61 +1006,1288 @@
     renderFiles();
   }
 
-  // ------------------------------------------------------------------ hub
+  // ------------------------------------------------------------------ hub (ScriptBlox)
+
+  const HUB_STORAGE = {
+    favorites: 'bewst.hub.favorites.v2',
+    usage: 'bewst.hub.usage.v2',
+  };
+  const HUB_PAGE_SIZE = 12;
+  const HUB_DETAIL_CACHE_LIMIT = 8;
+  const HUB_COLORS = [
+    '230, 208, 168',
+    '152, 190, 255',
+    '242, 163, 179',
+    '132, 214, 172',
+    '230, 194, 130',
+    '185, 168, 255',
+    '124, 210, 214',
+    '236, 168, 170',
+  ];
+  const HUB_FILTERS = [
+    { id: 'all', label: 'All' },
+    { id: 'verified', label: 'Verified' },
+    { id: 'keyless', label: 'Keyless' },
+    { id: 'unpatched', label: 'Unpatched' },
+    { id: 'universal', label: 'Universal' },
+    { id: 'free', label: 'Free' },
+    { id: 'paid', label: 'Paid' },
+  ];
+  const HUB_URL_HINT_DEFAULT = 'Paste a raw Lua/Luau script URL. GitHub blob links are converted to raw automatically. The script opens in the editor and is not added to the ScriptBlox library.';
+
+  function readHubJson(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) return fallback;
+      const value = JSON.parse(raw);
+      return value == null ? fallback : value;
+    } catch { return fallback; }
+  }
+
+  function writeHubJson(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* ignore */ }
+  }
+
+  // The old bundled hub stored premade-script favorites/imports; drop those once.
+  for (const legacyKey of ['bewst.hub.favorites.v1', 'bewst.hub.imports.v1', 'bewst.hub.usage.v1']) {
+    try { localStorage.removeItem(legacyKey); } catch { /* ignore */ }
+  }
+
+  const hubState = {
+    query: '',
+    feedQuery: '',
+    sort: 'views',
+    filters: { verified: false, keyless: false, unpatched: false, universal: false, mode: '' },
+    page: 1,
+    totalPages: 1,
+    hasMore: false,
+    max: HUB_PAGE_SIZE,
+    scripts: [],
+    loading: false,
+    error: '',
+    endpoint: '',
+    favoritesOnly: false,
+    favorites: readHubJson(HUB_STORAGE.favorites, []),
+    usage: readHubJson(HUB_STORAGE.usage, {}),
+    trending: [],
+    trendingLoading: false,
+    trendingError: '',
+    feedToken: 0,
+    trendToken: 0,
+    searchTimer: 0,
+    detailKey: null,
+    detailCache: new Map(),
+    detailPending: new Map(),
+  };
+  if (!Array.isArray(hubState.favorites)) hubState.favorites = [];
+  if (!hubState.usage || typeof hubState.usage !== 'object' || Array.isArray(hubState.usage)) hubState.usage = {};
+
+  function hubKey(entry) {
+    if (!entry || typeof entry !== 'object') return '';
+    return String(entry.id || entry._id || entry.slug || '').trim();
+  }
+
+  function hubHash(value) {
+    const s = String(value || '');
+    let h = 0;
+    for (let i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+    return Math.abs(h);
+  }
+
+  function hubColorFor(entry) {
+    return HUB_COLORS[hubHash(hubKey(entry) || entry.title || 'scriptblox') % HUB_COLORS.length];
+  }
+
+  function hubMonogram(entry) {
+    const words = String(entry.title || entry.slug || 'SB')
+      .replace(/[^a-z0-9]+/gi, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (!words.length) return 'SB';
+    if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
+    return words[0].slice(0, 2).toUpperCase();
+  }
+
+  function formatBytes(count) {
+    const n = Number(count) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function formatCount(value) {
+    const n = Number(value) || 0;
+    if (n < 1000) return String(n);
+    if (n < 1000000) return `${(n / 1000).toFixed(n < 10000 ? 1 : 0).replace(/\.0$/, '')}K`;
+    if (n < 1000000000) return `${(n / 1000000).toFixed(n < 10000000 ? 1 : 0).replace(/\.0$/, '')}M`;
+    return `${(n / 1000000000).toFixed(1).replace(/\.0$/, '')}B`;
+  }
+
+  function formatHubDate(raw) {
+    if (!raw) return '';
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return '';
+    try {
+      return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+    } catch { return d.toISOString().slice(0, 10); }
+  }
+
+  function hubCleanText(raw, maxLen = 1400) {
+    let text = String(raw || '')
+      .replace(/\r\n?/g, '\n')
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    if (!text) return '';
+    if (text.length > maxLen) {
+      text = text.slice(0, maxLen).replace(/\s+\S*$/, '').trimEnd() + '…';
+    }
+    return text;
+  }
+
+  function hubOneLine(raw, maxLen = 150) {
+    let text = String(raw || '')
+      .replace(/[#>*_`~]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (text.length > maxLen) text = text.slice(0, maxLen - 1).trimEnd() + '…';
+    return text;
+  }
+
+  function safeHubFileName(raw) {
+    const name = String(raw || '')
+      .replace(/[^a-z0-9._-]+/gi, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 64);
+    return name || 'scriptblox';
+  }
+
+  function hubSummary(entry) {
+    const id = hubKey(entry);
+    return {
+      id,
+      slug: entry.slug || '',
+      title: entry.title || 'Untitled script',
+      gameId: Number(entry.gameId) || 0,
+      gameName: entry.gameName || '',
+      gameImage: entry.gameImage || '',
+      verified: !!entry.verified,
+      key: !!entry.key,
+      keyless: !!entry.keyless,
+      views: Number(entry.views) || 0,
+      executes: Number(entry.executes) || 0,
+      likes: Number(entry.likes) || 0,
+      dislikes: Number(entry.dislikes) || 0,
+      scriptType: entry.scriptType || '',
+      isUniversal: !!entry.isUniversal,
+      isPatched: !!entry.isPatched,
+      image: entry.image || '',
+      createdAt: entry.createdAt || '',
+      updatedAt: entry.updatedAt || '',
+      owner: entry.owner || '',
+      ownerVerified: !!entry.ownerVerified,
+      rawUrl: entry.rawUrl || '',
+      features: entry.features || '',
+      tags: Array.isArray(entry.tags) ? entry.tags.slice(0, 16) : [],
+    };
+  }
+
+  function hubFavoritesList() {
+    return Array.isArray(hubState.favorites) ? hubState.favorites.filter((item) => item && hubKey(item)) : [];
+  }
+
+  function hubIsFavorite(key) {
+    const id = String(key || '');
+    return !!id && hubState.favorites.some((item) => hubKey(item) === id);
+  }
+
+  function saveHubFavorites() {
+    hubState.favorites = hubFavoritesList().slice(0, 100);
+    writeHubJson(HUB_STORAGE.favorites, hubState.favorites);
+  }
+
+  function hubUsageFor(key) {
+    const raw = key && hubState.usage ? hubState.usage[key] || {} : {};
+    return {
+      runs: Number(raw.runs) || 0,
+      loads: Number(raw.loads) || 0,
+      lastUsed: Number(raw.lastUsed) || 0,
+    };
+  }
+
+  function markHubUsage(key, kind) {
+    if (!key) return;
+    const usage = Object.assign({ runs: 0, loads: 0, lastUsed: 0 }, hubState.usage[key] || {});
+    if (kind === 'runs') usage.runs = (Number(usage.runs) || 0) + 1;
+    else if (kind === 'loads') usage.loads = (Number(usage.loads) || 0) + 1;
+    usage.lastUsed = Date.now();
+    hubState.usage[key] = usage;
+    writeHubJson(HUB_STORAGE.usage, hubState.usage);
+  }
+
+  function hubFilterActiveCount() {
+    const f = hubState.filters;
+    let count = 0;
+    for (const key of ['verified', 'keyless', 'unpatched', 'universal']) if (f[key]) count++;
+    if (f.mode === 'free' || f.mode === 'paid') count++;
+    return count;
+  }
+
+  function hubPassesFilters(entry) {
+    const f = hubState.filters;
+    if (f.verified && !entry.verified) return false;
+    if (f.keyless && entry.key) return false;
+    if (f.unpatched && entry.isPatched) return false;
+    if (f.universal && !entry.isUniversal) return false;
+    if (f.mode === 'free' && entry.scriptType === 'paid') return false;
+    if (f.mode === 'paid' && entry.scriptType !== 'paid') return false;
+    return true;
+  }
+
+  function hubFavoritesEntries() {
+    let list = hubFavoritesList().slice().filter(hubPassesFilters);
+    const query = hubState.query.trim().toLowerCase();
+    if (query) {
+      list = list.filter((entry) => {
+        const haystack = [
+          entry.title, entry.gameName, entry.owner, entry.features,
+          entry.slug, (entry.tags || []).join(' '),
+        ].join(' ').toLowerCase();
+        return haystack.includes(query);
+      });
+    }
+    const sort = hubState.sort;
+    list.sort((a, b) => {
+      if (sort === 'likeCount') return (Number(b.likes) || 0) - (Number(a.likes) || 0) || String(a.title || '').localeCompare(String(b.title || ''));
+      if (sort === 'createdAt') return (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0) || String(a.title || '').localeCompare(String(b.title || ''));
+      if (sort === 'updatedAt') return (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0) || String(a.title || '').localeCompare(String(b.title || ''));
+      return (Number(b.views) || 0) - (Number(a.views) || 0) || String(a.title || '').localeCompare(String(b.title || ''));
+    });
+    return list;
+  }
+
+  function hubFindEntry(key) {
+    const id = String(key || '');
+    if (!id) return null;
+    const findIn = (list) => (Array.isArray(list) ? list.find((entry) => entry && hubKey(entry) === id) : null);
+    return findIn(hubState.scripts) || findIn(hubState.trending) || findIn(hubState.favorites) || hubState.detailCache.get(id) || null;
+  }
+
+  function hubSubtitle(entry) {
+    const bits = [];
+    if (entry.owner) bits.push('@' + entry.owner + (entry.ownerVerified ? ' ✓' : ''));
+    if (entry.gameName) bits.push(entry.gameName);
+    if (!bits.length) bits.push(entry.slug || 'ScriptBlox');
+    return bits.join(' · ');
+  }
+
+  function hubBadgesHtml(entry) {
+    const badges = [];
+    if (entry.verified) badges.push('<span class="hub-badge verified">Verified</span>');
+    if (entry.scriptType === 'paid') badges.push('<span class="hub-badge paid">Paid</span>');
+    if (entry.key) badges.push('<span class="hub-badge key">Key</span>');
+    if (entry.isPatched) badges.push('<span class="hub-badge patched">Patched</span>');
+    return badges.join('');
+  }
+
+  function hubCardTags(entry) {
+    const tags = [];
+    if (Array.isArray(entry.tags)) {
+      for (const tag of entry.tags) {
+        const value = String(tag || '').trim();
+        if (value && !tags.includes(value)) tags.push(value);
+      }
+    }
+    if (tags.length) return tags.slice(0, 4);
+    tags.push(entry.scriptType === 'paid' ? 'Paid' : 'Free');
+    if (entry.key) tags.push('Key system');
+    else if (entry.keyless) tags.push('Keyless');
+    else tags.push('No key');
+    if (entry.isUniversal) tags.push('Universal');
+    if (entry.isPatched) tags.push('Patched');
+    else tags.push('Unpatched');
+    return tags.slice(0, 4);
+  }
+
+  function hubTagsHtml(tags) {
+    return (Array.isArray(tags) ? tags : []).map((tag) => `<span class="script-tag">${esc(tag)}</span>`).join('');
+  }
+
+  function hubDescription(entry) {
+    const fromApi = hubOneLine(entry.features || entry.description || '', 150);
+    if (fromApi) return fromApi;
+    const type = entry.scriptType === 'paid' ? 'Paid' : 'Free';
+    const scope = entry.isUniversal ? 'universal' : 'game-specific';
+    const game = entry.gameName ? ` for ${entry.gameName}` : '';
+    const bits = [`${type} ${scope} script${game}`];
+    if (Number(entry.views)) bits.push(`${formatCount(entry.views)} views`);
+    if (Number(entry.executes)) bits.push(`${formatCount(entry.executes)} executes`);
+    return bits.join(' · ') + '.';
+  }
+
+  function hubDetailDescription(entry) {
+    const features = hubCleanText(entry.features || entry.description || '', 1400);
+    return features || hubDescription(entry);
+  }
+
+  function hubEntryMeta(entry) {
+    const bits = [];
+    if (Number(entry.views)) bits.push(`${formatCount(entry.views)} views`);
+    if (Number(entry.executes)) bits.push(`${formatCount(entry.executes)} executes`);
+    if (Number(entry.likes)) bits.push(`${formatCount(entry.likes)} likes`);
+    const usage = hubUsageFor(hubKey(entry));
+    if (usage.runs + usage.loads > 0) bits.push(`${usage.runs + usage.loads} local use${usage.runs + usage.loads === 1 ? '' : 's'}`);
+    if (!bits.length) bits.push(entry.scriptType ? `${entry.scriptType} script` : 'ScriptBlox');
+    return bits.join(' · ');
+  }
+
+  function hubCardHtml(entry, featured = false) {
+    const key = hubKey(entry);
+    const color = hubColorFor(entry);
+    const title = entry.title || 'Untitled script';
+    const fav = hubIsFavorite(key);
+    const icon = `<div class="script-icon" style="--script-rgb:${color}">${esc(hubMonogram(entry))}</div>`;
+    return `<article class="${featured ? 'featured-card' : 'script-card'}" style="--script-rgb:${color}">
+      ${featured ? '<div class="featured-glow" aria-hidden="true"></div>' : ''}
+      <div class="${featured ? 'featured-top' : 'script-card-top'}">
+        ${icon}
+        <div class="${featured ? 'featured-heading' : 'script-heading'}">
+          <div class="hub-title-line"><h3>${esc(title)}</h3>${hubBadgesHtml(entry)}</div>
+          <span class="hub-author">${esc(hubSubtitle(entry))}</span>
+        </div>
+        <button type="button" class="fav-btn ${fav ? 'active' : ''}" data-hub-action="favorite" data-hub-key="${esc(key)}" title="${fav ? 'Remove from favorites' : 'Add to favorites'}" aria-label="${fav ? 'Remove from favorites' : 'Add to favorites'}" aria-pressed="${fav ? 'true' : 'false'}"><svg class="ic"><use href="#i-sparkle"/></svg></button>
+      </div>
+      <p class="${featured ? 'featured-desc' : 'script-desc'}">${esc(hubDescription(entry))}</p>
+      <div class="script-tags">${hubTagsHtml(hubCardTags(entry))}</div>
+      <div class="${featured ? 'featured-footer' : 'script-footer'}">
+        <span class="script-meta">${esc(hubEntryMeta(entry))}</span>
+        <div class="script-actions">
+          <button type="button" class="btn ghost xs" data-hub-action="details" data-hub-key="${esc(key)}">Details</button>
+          <button type="button" class="btn outline xs" data-hub-action="load" data-hub-key="${esc(key)}"><svg class="ic"><use href="#i-file"/></svg>Load</button>
+          <button type="button" class="btn primary xs" data-hub-action="run" data-hub-key="${esc(key)}"><svg class="ic fill"><use href="#i-play"/></svg>Run</button>
+        </div>
+      </div>
+    </article>`;
+  }
+
+  function hubFeaturedSkeletonHtml(count) {
+    const card = `<div class="featured-card hub-skeleton-card" aria-hidden="true">
+      <div class="sk sk-icon"></div>
+      <div class="sk sk-line w80"></div>
+      <div class="sk sk-line w55"></div>
+      <div class="sk sk-line w95"></div>
+      <div class="sk sk-line w70"></div>
+      <div class="sk sk-actions"></div>
+    </div>`;
+    return Array.from({ length: count }, () => card).join('');
+  }
+
+  function hubGridSkeletonHtml(count) {
+    const card = `<div class="script-card hub-skeleton-card" aria-hidden="true">
+      <div class="sk-top"><div class="sk sk-icon"></div><div class="sk-lines"><div class="sk sk-line w70"></div><div class="sk sk-line w45"></div></div></div>
+      <div class="sk sk-line w95"></div>
+      <div class="sk sk-line w75"></div>
+      <div class="sk sk-actions"></div>
+    </div>`;
+    return Array.from({ length: count }, () => card).join('');
+  }
+
+  function buildHubEmptyPanel({ icon = 'search', title = '', desc = '', actionLabel = '', action = '' } = {}) {
+    const wrap = document.createElement('div');
+    wrap.className = 'empty-panel hub-empty';
+    wrap.innerHTML = `<div class="empty-glyph"><svg class="ic"><use href="#i-${icon}"/></svg></div><div class="empty-title"></div><div class="empty-desc"></div>`;
+    wrap.querySelector('.empty-title').textContent = title;
+    wrap.querySelector('.empty-desc').textContent = desc;
+    if (actionLabel && action) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn outline sm empty-action';
+      btn.dataset.hubAction = action;
+      btn.textContent = actionLabel;
+      wrap.appendChild(btn);
+    }
+    return wrap;
+  }
+
+  function renderHubFilters() {
+    const host = $('#hubFilters');
+    if (!host) return;
+    host.innerHTML = HUB_FILTERS.map((filter) => {
+      let active;
+      if (filter.id === 'all') active = hubFilterActiveCount() === 0;
+      else if (filter.id === 'free' || filter.id === 'paid') active = hubState.filters.mode === filter.id;
+      else active = !!hubState.filters[filter.id];
+      return `<button type="button" class="hub-category ${active ? 'active' : ''}" data-hub-filter="${filter.id}" aria-pressed="${active ? 'true' : 'false'}"><span>${esc(filter.label)}</span></button>`;
+    }).join('');
+  }
+
+  function hubShouldShowTrending() {
+    return !hubState.favoritesOnly &&
+      hubState.page === 1 &&
+      !hubState.feedQuery &&
+      !hubState.query.trim() &&
+      hubFilterActiveCount() === 0;
+  }
+
+  function renderHubTrending() {
+    const wrap = $('#hubTrendingWrap');
+    const host = $('#hubTrending');
+    if (!wrap || !host) return;
+    if (!hubShouldShowTrending()) {
+      wrap.hidden = true;
+      host.innerHTML = '';
+      return;
+    }
+    if (hubState.trendingLoading && !hubState.trending.length) {
+      wrap.hidden = false;
+      host.innerHTML = hubFeaturedSkeletonHtml(3);
+      return;
+    }
+    if (hubState.trendingError && !hubState.trending.length) {
+      wrap.hidden = false;
+      host.innerHTML = `<div class="hub-trending-error"><span>Trending unavailable: ${esc(hubState.trendingError)}</span><button type="button" class="btn ghost xs" data-hub-action="retry-trending"><svg class="ic"><use href="#i-refresh"/></svg>Retry</button></div>`;
+      return;
+    }
+    const entries = hubState.trending.slice(0, 3);
+    if (!entries.length) {
+      wrap.hidden = true;
+      host.innerHTML = '';
+      return;
+    }
+    wrap.hidden = false;
+    host.innerHTML = entries.map((entry) => hubCardHtml(entry, true)).join('');
+  }
+
+  function renderHubGrid() {
+    const grid = $('#hubGrid');
+    if (!grid) return;
+    if (hubState.favoritesOnly) {
+      const list = hubFavoritesEntries();
+      if (!list.length) {
+        const saved = hubFavoritesList().length;
+        const filtered = !!hubState.query.trim() || hubFilterActiveCount() > 0;
+        grid.innerHTML = '';
+        grid.appendChild(buildHubEmptyPanel({
+          icon: 'sparkle',
+          title: saved && filtered ? 'No favorites match' : 'No favorites yet',
+          desc: saved && filtered
+            ? 'Try clearing the search or filters to see every saved favorite.'
+            : 'Tap the star on any ScriptBlox script to save it here for quick access.',
+          actionLabel: saved && filtered ? 'Clear search & filters' : '',
+          action: saved && filtered ? 'clear-filters' : '',
+        }));
+      } else {
+        grid.innerHTML = list.map((entry) => hubCardHtml(entry, false)).join('');
+      }
+      return;
+    }
+    if (hubState.loading) {
+      grid.innerHTML = hubGridSkeletonHtml(6);
+      return;
+    }
+    if (hubState.error) {
+      grid.innerHTML = '';
+      grid.appendChild(buildHubEmptyPanel({
+        icon: 'alert',
+        title: 'ScriptBlox request failed',
+        desc: hubState.error,
+        actionLabel: 'Retry',
+        action: 'retry-feed',
+      }));
+      return;
+    }
+    if (!hubState.scripts.length) {
+      grid.innerHTML = '';
+      const hasCriteria = !!hubState.feedQuery || hubFilterActiveCount() > 0;
+      grid.appendChild(buildHubEmptyPanel({
+        icon: 'search',
+        title: 'No scripts found',
+        desc: hasCriteria ? 'Try a different search term or clear the active filters.' : 'ScriptBlox returned no scripts for this page.',
+        actionLabel: hasCriteria ? 'Clear search & filters' : '',
+        action: hasCriteria ? 'clear-filters' : '',
+      }));
+      return;
+    }
+    grid.innerHTML = hubState.scripts.map((entry) => hubCardHtml(entry, false)).join('');
+  }
+
+  function renderHubPagination() {
+    const pag = $('#hubPagination');
+    if (!pag) return;
+    const prev = $('#hubPrevBtn');
+    const next = $('#hubNextBtn');
+    const info = $('#hubPageInfo');
+    const visible = !hubState.favoritesOnly && !hubState.loading && !hubState.error &&
+      hubState.scripts.length > 0 && (hubState.totalPages > 1 || hubState.page > 1);
+    pag.hidden = !visible;
+    if (!visible) return;
+    if (info) info.textContent = `Page ${formatCount(hubState.page)} of ${formatCount(Math.max(1, hubState.totalPages))}`;
+    if (prev) prev.disabled = hubState.page <= 1;
+    if (next) next.disabled = !hubState.hasMore;
+  }
+
+  function renderHubMeta() {
+    const titleEl = $('#hubGridTitle');
+    const subEl = $('#hubGridSub');
+    const countEl = $('#hubCountPill');
+    if (hubState.favoritesOnly) {
+      const shown = hubFavoritesEntries().length;
+      const total = hubFavoritesList().length;
+      const filtered = !!hubState.query.trim() || hubFilterActiveCount() > 0;
+      if (titleEl) titleEl.textContent = 'Favorite scripts';
+      if (subEl) subEl.textContent = filtered
+        ? `${shown} shown of ${total} saved favorite${total === 1 ? '' : 's'} · stored on this PC`
+        : `${total} saved favorite${total === 1 ? '' : 's'} · stored on this PC`;
+      if (countEl) countEl.textContent = `${shown} favorite${shown === 1 ? '' : 's'}`;
+      return;
+    }
+    if (hubState.loading) {
+      if (titleEl) titleEl.textContent = hubState.feedQuery ? `Results for "${hubState.feedQuery}"` : 'Browse scripts';
+      if (subEl) subEl.textContent = 'Fetching from ScriptBlox...';
+      if (countEl) countEl.textContent = '…';
+      return;
+    }
+    if (hubState.error) {
+      if (titleEl) titleEl.textContent = hubState.feedQuery ? `Results for "${hubState.feedQuery}"` : 'Browse scripts';
+      if (subEl) subEl.textContent = 'ScriptBlox request failed · use Retry below';
+      if (countEl) countEl.textContent = '0 scripts';
+      return;
+    }
+    const count = hubState.scripts.length;
+    if (titleEl) titleEl.textContent = hubState.feedQuery ? `Results for "${hubState.feedQuery}"` : 'Browse scripts';
+    const bits = [`${count} script${count === 1 ? '' : 's'} from ScriptBlox`];
+    if (hubState.totalPages > 1) bits.push(`page ${formatCount(hubState.page)} of ${formatCount(hubState.totalPages)}`);
+    if (hubState.endpoint === 'search') bits.push('search API');
+    else if (hubState.endpoint === 'fetch') bits.push('live catalogue');
+    if (subEl) subEl.textContent = bits.join(' · ');
+    if (countEl) countEl.textContent = `${count} shown`;
+  }
+
+  function renderHubResults() {
+    renderHubTrending();
+    renderHubGrid();
+    renderHubPagination();
+    renderHubMeta();
+  }
+
+  function renderHub() {
+    renderHubFilters();
+    renderHubResults();
+    const favBtn = $('#hubFavFilter');
+    if (favBtn) {
+      favBtn.classList.toggle('active', hubState.favoritesOnly);
+      favBtn.setAttribute('aria-pressed', hubState.favoritesOnly ? 'true' : 'false');
+    }
+  }
 
   function setHubStatus(text, kind = '') {
     const el = $('#hubStatus');
     if (!el) return;
     el.textContent = text;
-    el.className = 'section-status ' + kind;
+    el.className = 'section-status hub-status ' + kind;
   }
 
-  async function hubLoad(key) {
+  async function loadScriptBloxTrending(force = false) {
+    if (hubState.trendingLoading && !force) return;
+    const token = ++hubState.trendToken;
+    hubState.trendingLoading = true;
+    hubState.trendingError = '';
+    renderHubTrending();
     try {
-      const data = await call('hubSource', { key });
-      openTab({
-        folder: null,
-        name: data.fileName,
-        path: '',
-        content: data.source,
-        sourceKey: 'hub:' + key,
-      }, true);
-      showPage('editor');
-      appendTermText(`[*] Loaded '${data.title}' into Script Editor.`, 't-muted');
-      toast(`Loaded ${data.title}`, 'ok');
+      const res = await call('scriptbloxTrending', {});
+      if (token !== hubState.trendToken) return;
+      hubState.trending = Array.isArray(res && res.scripts) ? res.scripts : [];
     } catch (err) {
-      toast('Load failed: ' + err.message, 'err');
+      if (token !== hubState.trendToken) return;
+      hubState.trendingError = (err && err.message) || String(err);
+    } finally {
+      if (token === hubState.trendToken) {
+        hubState.trendingLoading = false;
+        renderHubTrending();
+      }
     }
   }
 
-  async function hubRun(key, title) {
+  async function loadScriptBloxFeed({ reset = false, page = null } = {}) {
+    if (hubState.favoritesOnly) {
+      hubState.loading = false;
+      hubState.error = '';
+      renderHub();
+      return;
+    }
+    const token = ++hubState.feedToken;
+    const previousPage = hubState.page;
+    const nextPage = reset ? 1 : Math.max(1, Number(page) || hubState.page || 1);
+    const query = reset ? hubState.query.trim() : (hubState.feedQuery || '');
+    hubState.feedQuery = query;
+    hubState.page = nextPage;
+    hubState.loading = true;
+    hubState.error = '';
+    setHubStatus(query ? `Searching ScriptBlox for "${truncate(query, 32)}"...` : 'Loading ScriptBlox catalogue...', 'busy');
+    renderHub();
+    if (reset || nextPage !== previousPage) {
+      const scrollEl = $('#hubScroll');
+      if (scrollEl) scrollEl.scrollTop = 0;
+    }
+    try {
+      const filters = hubState.filters;
+      const res = await call('scriptbloxScripts', {
+        query,
+        page: nextPage,
+        max: HUB_PAGE_SIZE,
+        sortBy: hubState.sort,
+        order: 'desc',
+        verified: !!filters.verified,
+        keyless: !!filters.keyless,
+        unpatched: !!filters.unpatched,
+        universal: !!filters.universal,
+        mode: filters.mode || '',
+      });
+      if (token !== hubState.feedToken) return;
+      hubState.scripts = Array.isArray(res && res.scripts) ? res.scripts : [];
+      hubState.page = Math.max(1, Number(res && res.page) || nextPage);
+      hubState.totalPages = Math.max(1, Number(res && res.totalPages) || 1);
+      hubState.hasMore = !!(res && res.hasMore);
+      hubState.endpoint = (res && res.endpoint) || (query ? 'search' : 'fetch');
+      hubState.loading = false;
+      hubState.error = '';
+      if (!hubState.favoritesOnly) {
+        const count = hubState.scripts.length;
+        setHubStatus(
+          query
+            ? `ScriptBlox search: ${count} result${count === 1 ? '' : 's'} on page ${hubState.page}.`
+            : `ScriptBlox catalogue: ${count} script${count === 1 ? '' : 's'} on page ${hubState.page}.`,
+          ''
+        );
+      }
+    } catch (err) {
+      if (token !== hubState.feedToken) return;
+      hubState.loading = false;
+      hubState.scripts = [];
+      hubState.error = (err && err.message) || String(err);
+      hubState.hasMore = false;
+      if (!hubState.favoritesOnly) setHubStatus('ScriptBlox request failed.', 'err');
+      appendTermText(`[-] ScriptBlox: ${hubState.error}`, 't-err');
+    }
+    if (token === hubState.feedToken) renderHub();
+  }
+
+  function clearHubSearchAndFilters() {
+    clearTimeout(hubState.searchTimer);
+    hubState.query = '';
+    hubState.feedQuery = '';
+    hubState.filters = { verified: false, keyless: false, unpatched: false, universal: false, mode: '' };
+    const input = $('#hubSearchInput');
+    if (input) input.value = '';
+    if (hubState.favoritesOnly) {
+      renderHub();
+      return;
+    }
+    loadScriptBloxFeed({ reset: true });
+  }
+
+  function toggleHubFilter(id) {
+    if (id === 'all') {
+      hubState.filters = { verified: false, keyless: false, unpatched: false, universal: false, mode: '' };
+    } else if (id === 'free' || id === 'paid') {
+      hubState.filters.mode = hubState.filters.mode === id ? '' : id;
+    } else if (Object.prototype.hasOwnProperty.call(hubState.filters, id) && id !== 'mode') {
+      hubState.filters[id] = !hubState.filters[id];
+    } else {
+      return;
+    }
+    if (hubState.favoritesOnly) {
+      renderHub();
+      setHubStatus(`${hubFavoritesEntries().length} favorite${hubFavoritesEntries().length === 1 ? '' : 's'} shown.`, '');
+      return;
+    }
+    loadScriptBloxFeed({ reset: true });
+  }
+
+  function toggleHubFavoritesOnly() {
+    hubState.favoritesOnly = !hubState.favoritesOnly;
+    clearTimeout(hubState.searchTimer);
+    renderHub();
+    if (hubState.favoritesOnly) {
+      const count = hubFavoritesEntries().length;
+      setHubStatus(`${count} favorite${count === 1 ? '' : 's'} stored on this PC.`, '');
+      return;
+    }
+    const currentQuery = hubState.query.trim();
+    if (!hubState.loading && currentQuery !== hubState.feedQuery) {
+      loadScriptBloxFeed({ reset: true });
+    } else {
+      renderHub();
+      if (hubState.loading) setHubStatus('Loading ScriptBlox...', 'busy');
+      else if (hubState.error) setHubStatus('ScriptBlox request failed.', 'err');
+      else setHubStatus(hubState.feedQuery ? `ScriptBlox search: ${hubState.feedQuery}` : 'Live ScriptBlox library.', '');
+    }
+  }
+
+  function toggleHubFavorite(key) {
+    const id = String(key || '').trim();
+    if (!id) return;
+    const entry = hubFindEntry(id) || { id, title: 'Script' };
+    const index = hubState.favorites.findIndex((item) => hubKey(item) === id);
+    if (index >= 0) {
+      hubState.favorites.splice(index, 1);
+      saveHubFavorites();
+      toast(`Removed ${entry.title || 'script'} from favorites`, 'info');
+    } else {
+      const cached = hubState.detailCache.get(id);
+      const sourceEntry = cached ? Object.assign({}, entry, cached) : entry;
+      hubState.favorites.unshift(hubSummary(sourceEntry));
+      saveHubFavorites();
+      toast(`Favorited ${entry.title || 'script'}`, 'ok');
+    }
+    renderHub();
+    if (hubState.detailKey === id) {
+      const updated = hubFindEntry(id) || entry;
+      renderHubDetailHeader(updated);
+    }
+  }
+
+  async function fetchScriptBloxDetail(entry, { force = false } = {}) {
+    const key = hubKey(entry);
+    if (!key) throw new Error('Missing ScriptBlox script id.');
+    if (!force && hubState.detailCache.has(key)) return hubState.detailCache.get(key);
+    if (!force && hubState.detailPending.has(key)) return hubState.detailPending.get(key);
+    const promise = (async () => {
+      const detail = await call('scriptbloxDetail', { id: key });
+      if (!detail || typeof detail !== 'object') throw new Error('ScriptBlox returned no detail data.');
+      const merged = Object.assign({}, hubSummary(entry), detail);
+      merged.id = hubKey(detail) || key;
+      hubState.detailCache.set(key, merged);
+      if (hubState.detailCache.size > HUB_DETAIL_CACHE_LIMIT) {
+        const oldest = hubState.detailCache.keys().next().value;
+        if (oldest && oldest !== hubState.detailKey) hubState.detailCache.delete(oldest);
+      }
+      return merged;
+    })();
+    hubState.detailPending.set(key, promise);
+    try { return await promise; }
+    finally { if (hubState.detailPending.get(key) === promise) hubState.detailPending.delete(key); }
+  }
+
+  function renderHubDetailHeader(entry) {
+    const key = hubKey(entry) || hubState.detailKey || '';
+    const cached = key ? hubState.detailCache.get(key) : null;
+    const data = cached ? Object.assign({}, entry, cached) : Object.assign({}, entry);
+    if (!data.id && key) data.id = key;
+
+    const icon = $('#hubDetailIcon');
+    if (icon) {
+      icon.textContent = hubMonogram(data);
+      icon.style.setProperty('--script-rgb', hubColorFor(data));
+    }
+    const title = $('#hubDetailTitle');
+    if (title) title.textContent = data.title || 'ScriptBlox Script';
+    const badges = $('#hubDetailBadge');
+    if (badges) badges.innerHTML = hubBadgesHtml(data);
+    const meta = $('#hubDetailMeta');
+    if (meta) {
+      const bits = [];
+      if (data.gameName) bits.push(data.gameName);
+      if (data.owner) bits.push('@' + data.owner + (data.ownerVerified ? ' (verified)' : ''));
+      if (data.scriptType) bits.push(data.scriptType === 'paid' ? 'Paid' : 'Free');
+      bits.push('ScriptBlox');
+      meta.textContent = bits.join(' · ');
+    }
+    const desc = $('#hubDetailDesc');
+    if (desc) desc.textContent = hubDetailDescription(data);
+    const tags = $('#hubDetailTags');
+    if (tags) tags.innerHTML = hubTagsHtml(hubCardTags(data));
+
+    const stats = $('#hubDetailStats');
+    if (stats) {
+      const usage = hubUsageFor(key);
+      const lines = [];
+      lines.push(`Views ${formatCount(data.views)} · Executes ${formatCount(data.executes)} · Likes ${formatCount(data.likes)}`);
+      if (Number(data.dislikes)) lines.push(`Dislikes ${formatCount(data.dislikes)}`);
+      const stateBits = [data.key ? 'Key system' : 'No key', data.isPatched ? 'Patched' : 'Unpatched'];
+      if (data.isUniversal) stateBits.push('Universal');
+      if (data.scriptType === 'paid') stateBits.push('Paid');
+      lines.push(stateBits.join(' · '));
+      const updated = formatHubDate(data.updatedAt);
+      if (updated) lines.push(`Updated ${updated}`);
+      lines.push(`${usage.runs} local run${usage.runs === 1 ? '' : 's'} · ${usage.loads} local load${usage.loads === 1 ? '' : 's'}${usage.lastUsed ? ' · last used ' + new Date(usage.lastUsed).toLocaleString() : ''}`);
+      if (data.keyLink) lines.push(`Key link: ${data.keyLink}`);
+      if (data.rawUrl) lines.push(data.rawUrl);
+      stats.innerHTML = lines.map((line) => `<span>${esc(line)}</span>`).join('');
+    }
+
+    const favBtn = $('#hubDetailFav');
+    if (favBtn) {
+      const active = !!key && hubIsFavorite(key);
+      favBtn.classList.toggle('active', active);
+      favBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      favBtn.innerHTML = `<svg class="ic"><use href="#i-sparkle"/></svg>${active ? 'Favorited' : 'Favorite'}`;
+    }
+  }
+
+  function showHubDetailSource(entry, detail) {
+    const code = $('#hubDetailCode');
+    const meta = $('#hubDetailCodeMeta');
+    if (!code || !meta) return;
+    const source = String((detail && detail.script) || '');
+    if (!source.trim()) {
+      code.textContent = 'ScriptBlox did not return readable source for this script.';
+      meta.textContent = 'No source available';
+      return;
+    }
+    const lines = source.split(/\r?\n/);
+    const maxLines = 180;
+    const maxChars = 14000;
+    let preview = lines.slice(0, maxLines).join('\n');
+    let truncated = lines.length > maxLines;
+    if (preview.length > maxChars) {
+      preview = preview.slice(0, maxChars);
+      truncated = true;
+    }
+    code.textContent = preview + (truncated ? '\n\n-- ... preview truncated ...' : '');
+    const fileName = safeHubFileName(detail.slug || detail.title || entry.slug || entry.title) + '.lua';
+    meta.textContent = `${fileName} · ${lines.length} line${lines.length === 1 ? '' : 's'} · ${formatBytes(source.length)}${truncated ? ' · preview' : ''}`;
+  }
+
+  async function openHubDetail(key, opts = {}) {
+    const id = String(key || '').trim();
+    if (!id) return;
+    const entry = hubFindEntry(id) || { id, title: 'ScriptBlox Script' };
+    hubState.detailKey = id;
+    const backdrop = $('#hubDetailBackdrop');
+    if (!backdrop) return;
+    backdrop.hidden = false;
+    requestAnimationFrame(() => backdrop.classList.add('open'));
+    renderHubDetailHeader(entry);
+    const code = $('#hubDetailCode');
+    const meta = $('#hubDetailCodeMeta');
+    if (code) code.textContent = 'Loading script from ScriptBlox...';
+    if (meta) meta.textContent = 'ScriptBlox · loading source';
+    try {
+      const detail = await fetchScriptBloxDetail(entry, { force: !!opts.force });
+      if (hubState.detailKey !== id) return;
+      if (hubIsFavorite(id)) {
+        hubState.favorites = hubFavoritesList().map((item) => hubKey(item) === id ? hubSummary(detail) : item);
+        saveHubFavorites();
+      }
+      renderHubDetailHeader(detail);
+      showHubDetailSource(entry, detail);
+      if (hubState.favoritesOnly) renderHubResults();
+    } catch (err) {
+      if (hubState.detailKey !== id) return;
+      const message = (err && err.message) || String(err);
+      renderHubDetailHeader(entry);
+      if (meta) meta.textContent = 'Source unavailable';
+      if (code) code.textContent = 'Could not load this script from ScriptBlox:\n' + message + '\n\nUse Reload to try again.';
+      toast(`ScriptBlox detail failed: ${message}`, 'err');
+    }
+  }
+
+  function closeHubDetail() {
+    const backdrop = $('#hubDetailBackdrop');
+    if (!backdrop || backdrop.hidden) return;
+    backdrop.classList.remove('open');
+    hubState.detailKey = null;
+    setTimeout(() => {
+      if (hubState.detailKey === null) backdrop.hidden = true;
+    }, 170);
+  }
+
+  async function copyTextToClipboard(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch { /* fall through */ }
+    try {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.style.position = 'fixed';
+      area.style.top = '-1000px';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.focus();
+      area.select();
+      const ok = document.execCommand('copy');
+      area.remove();
+      return ok;
+    } catch { return false; }
+  }
+
+  async function hubLoadEntry(entry) {
     await busyTask(async () => {
-      setHubStatus(`Dispatching ${title}...`, 'busy');
-      appendTermText(`> rbx-exec exec  (${title}, bundled script)`, 't-cmd');
+      const title = entry.title || 'ScriptBlox script';
+      setHubStatus(`Loading ${title} from ScriptBlox...`, 'busy');
       try {
-        const res = await call('hubRun', { key });
+        const detail = await fetchScriptBloxDetail(entry);
+        const source = String(detail.script || '');
+        if (!source.trim()) throw new Error('ScriptBlox returned no source for this script.');
+        const fileName = safeHubFileName(detail.slug || detail.title || title) + '.lua';
+        openTab({
+          folder: null,
+          name: fileName,
+          path: '',
+          content: source,
+          sourceKey: 'scriptblox:' + hubKey(entry),
+        }, true);
+        markHubUsage(hubKey(entry), 'loads');
+        renderHubResults();
+        showPage('editor');
+        appendTermText(`[*] Loaded '${detail.title || title}' from ScriptBlox into Script Editor.`, 't-muted');
+        setHubStatus(`${title}: loaded into editor.`, 'ok');
+        toast(`Loaded ${title}`, 'ok');
+      } catch (err) {
+        const message = (err && err.message) || String(err);
+        appendTermText(`[-] Failed to load ${title}: ${message}`, 't-err');
+        setHubStatus(`${title}: load failed - ${message}`, 'err');
+        toast(`Load failed: ${message}`, 'err');
+      }
+    });
+  }
+
+  async function hubRunEntry(entry) {
+    await busyTask(async () => {
+      const title = entry.title || 'ScriptBlox script';
+      setHubStatus(`Dispatching ${title}...`, 'busy');
+      appendTermText(`> dispatch ${title} (ScriptBlox)`, 't-cmd');
+      try {
+        const detail = await fetchScriptBloxDetail(entry);
+        const source = String(detail.script || '');
+        if (!source.trim()) throw new Error('ScriptBlox returned no source for this script.');
+        const res = await call('run', { source, mode: 'exec' });
         if (res.attachLog) appendTermText(res.attachLog);
         if (!res.ok && !res.command && res.error) appendTermText('[-] ' + res.error, 't-err');
         if (res.command) appendTermText(res.command, 't-cmd');
         if (res.stdout) appendTermText(res.stdout);
         if (res.stderr) appendTermText(res.stderr);
         if (res.ok) {
+          markHubUsage(hubKey(entry), 'runs');
+          renderHubResults();
           appendTermText(`[+] ${title} dispatched to the attached client. Results appear in the Roblox console (F9).`, 't-ok');
           setHubStatus(`${title}: dispatched. Check the Roblox console (F9).`, 'ok');
           toast(`${title} dispatched`, 'ok');
         } else {
-          appendTermText(`[-] ${title} failed (exit ${res.exitCode}).`, 't-err');
-          setHubStatus(`${title}: failed (exit ${res.exitCode}).`, 'err');
+          appendTermText(`[-] ${title} failed (exit ${res.exitCode ?? '?'}).`, 't-err');
+          setHubStatus(`${title}: failed (exit ${res.exitCode ?? '?'}).`, 'err');
           toast(`${title} failed`, 'err');
         }
       } catch (err) {
-        appendTermText(`[-] Failed to run ${title}: ${err.message}`, 't-err');
-        setHubStatus(`${title}: ${err.message}`, 'err');
+        const message = (err && err.message) || String(err);
+        appendTermText(`[-] Failed to run ${title}: ${message}`, 't-err');
+        setHubStatus(`${title}: ${message}`, 'err');
         toast('Run failed', 'err');
       } finally {
         await refreshStatus();
       }
     });
+  }
+
+  async function hubQueueEntry(entry) {
+    await busyTask(async () => {
+      const title = entry.title || 'ScriptBlox script';
+      setHubStatus(`Queueing ${title}...`, 'busy');
+      try {
+        const detail = await fetchScriptBloxDetail(entry);
+        const source = String(detail.script || '');
+        if (!source.trim()) throw new Error('ScriptBlox returned no source for this script.');
+        const res = await call('queueScript', { source });
+        if (res.command) appendTermText(res.command, 't-cmd');
+        if (res.output) appendTermText(res.output);
+        if (res.ok) {
+          appendTermText(`[*] Queued '${title}' for the next teleport.`, 't-ok');
+          setHubStatus(`${title}: queued for next teleport.`, 'ok');
+          toast(`${title} queued`, 'ok');
+        } else {
+          const why = res.error || `exit ${res.exitCode ?? '?'}`;
+          appendTermText(`[-] Failed to queue ${title}: ${why}`, 't-err');
+          setHubStatus(`${title}: queue failed (${why}).`, 'err');
+          toast('Queue failed', 'err');
+        }
+      } catch (err) {
+        const message = (err && err.message) || String(err);
+        appendTermText(`[-] Failed to queue ${title}: ${message}`, 't-err');
+        setHubStatus(`${title}: ${message}`, 'err');
+        toast('Queue failed', 'err');
+      }
+    });
+  }
+
+  function setHubUrlBusy(busy) {
+    const btn = $('#hubUrlFetch');
+    const input = $('#hubUrlInput');
+    if (input) input.disabled = busy;
+    if (btn) {
+      btn.disabled = busy;
+      btn.innerHTML = busy
+        ? '<svg class="ic spin"><use href="#i-refresh"/></svg>Fetching...'
+        : '<svg class="ic"><use href="#i-bolt"/></svg>Load in Editor';
+    }
+  }
+
+  function closeHubUrlBar() {
+    const bar = $('#hubUrlBar');
+    if (bar) bar.hidden = true;
+    const toggle = $('#hubLoadUrlToggle');
+    if (toggle) {
+      toggle.classList.remove('active');
+      toggle.setAttribute('aria-expanded', 'false');
+    }
+    const input = $('#hubUrlInput');
+    if (input) input.value = '';
+    const hint = $('#hubUrlHint');
+    if (hint) {
+      hint.textContent = HUB_URL_HINT_DEFAULT;
+      hint.classList.remove('err');
+    }
+  }
+
+  async function loadHubFromUrl(rawUrl) {
+    const url = String(rawUrl || '').trim();
+    const hint = $('#hubUrlHint');
+    if (!url) {
+      if (hint) { hint.textContent = 'Paste a raw script URL first.'; hint.classList.add('err'); }
+      return;
+    }
+    await busyTask(async () => {
+      setHubUrlBusy(true);
+      if (hint) { hint.textContent = 'Fetching ' + url + ' ...'; hint.classList.remove('err'); }
+      try {
+        const data = await call('fetchScriptUrl', { url });
+        openTab({
+          folder: null,
+          name: data.fileName,
+          path: '',
+          content: data.source,
+          sourceKey: 'url:' + data.url,
+        }, true);
+        appendTermText(`[*] Loaded '${data.title || data.fileName}' from URL into Script Editor.`, 't-muted');
+        setHubStatus(`${data.title || data.fileName}: loaded from URL.`, 'ok');
+        toast(`Loaded ${data.fileName}`, 'ok');
+        closeHubUrlBar();
+        showPage('editor');
+      } catch (err) {
+        const message = (err && err.message) || String(err);
+        if (hint) { hint.textContent = message; hint.classList.add('err'); }
+        appendTermText('[-] URL load failed: ' + message, 't-err');
+        toast(`URL load failed: ${message}`, 'err');
+      } finally {
+        setHubUrlBusy(false);
+      }
+    });
+  }
+
+  function initHub() {
+    renderHub();
+
+    const page = $('#page-hub');
+    if (page) {
+      page.addEventListener('click', (e) => {
+        const filterBtn = e.target.closest('[data-hub-filter]');
+        if (filterBtn) {
+          toggleHubFilter(filterBtn.dataset.hubFilter || 'all');
+          return;
+        }
+        const actionBtn = e.target.closest('[data-hub-action]');
+        if (!actionBtn) return;
+        e.preventDefault();
+        const action = actionBtn.dataset.hubAction || '';
+        if (action === 'retry-feed') { loadScriptBloxFeed({ page: hubState.page }); return; }
+        if (action === 'retry-trending') { loadScriptBloxTrending(true); return; }
+        if (action === 'clear-filters') { clearHubSearchAndFilters(); return; }
+        const key = actionBtn.dataset.hubKey || '';
+        const entry = hubFindEntry(key);
+        if (!entry) {
+          toast('That script is no longer in the loaded results.', 'err');
+          return;
+        }
+        if (action === 'details') openHubDetail(key);
+        else if (action === 'load') hubLoadEntry(entry);
+        else if (action === 'run') hubRunEntry(entry);
+        else if (action === 'favorite') toggleHubFavorite(key);
+      });
+    }
+
+    const search = $('#hubSearchInput');
+    if (search) {
+      search.addEventListener('input', () => {
+        hubState.query = search.value || '';
+        renderHubResults();
+        clearTimeout(hubState.searchTimer);
+        if (hubState.favoritesOnly) {
+          renderHub();
+          return;
+        }
+        hubState.searchTimer = setTimeout(() => { loadScriptBloxFeed({ reset: true }); }, 420);
+      });
+      search.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          clearTimeout(hubState.searchTimer);
+          if (hubState.favoritesOnly) renderHub();
+          else loadScriptBloxFeed({ reset: true });
+        } else if (e.key === 'Escape' && search.value) {
+          e.preventDefault();
+          search.value = '';
+          hubState.query = '';
+          clearTimeout(hubState.searchTimer);
+          if (hubState.favoritesOnly) renderHub();
+          else loadScriptBloxFeed({ reset: true });
+        }
+      });
+    }
+    window.addEventListener('keydown', (e) => {
+      if (state.page !== 'hub' || e.altKey) return;
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'k' || e.key === 'K')) {
+        const detailBackdrop = $('#hubDetailBackdrop');
+        if (detailBackdrop && !detailBackdrop.hidden) return;
+        e.preventDefault();
+        if (search) {
+          search.focus();
+          search.select();
+        }
+      }
+    });
+
+    const sort = $('#hubSort');
+    if (sort) {
+      sort.value = hubState.sort;
+      sort.addEventListener('change', () => {
+        hubState.sort = sort.value || 'views';
+        if (hubState.favoritesOnly) renderHub();
+        else loadScriptBloxFeed({ reset: true });
+      });
+    }
+
+    const favFilter = $('#hubFavFilter');
+    if (favFilter) favFilter.addEventListener('click', toggleHubFavoritesOnly);
+
+    const refresh = $('#hubRefreshBtn');
+    if (refresh) refresh.addEventListener('click', () => {
+      spinOnce(refresh);
+      if (hubState.favoritesOnly) {
+        hubState.favorites = readHubJson(HUB_STORAGE.favorites, []);
+        hubState.usage = readHubJson(HUB_STORAGE.usage, {}) || {};
+        if (!Array.isArray(hubState.favorites)) hubState.favorites = [];
+        renderHub();
+        toast('Favorites refreshed', 'info');
+        return;
+      }
+      loadScriptBloxTrending(true);
+      loadScriptBloxFeed({ reset: true });
+    });
+
+    const prevBtn = $('#hubPrevBtn');
+    const nextBtn = $('#hubNextBtn');
+    const scrollEl = $('#hubScroll');
+    if (prevBtn) prevBtn.addEventListener('click', () => {
+      if (hubState.page <= 1 || hubState.loading) return;
+      if (scrollEl) scrollEl.scrollTo({ top: 0, behavior: 'smooth' });
+      loadScriptBloxFeed({ page: hubState.page - 1 });
+    });
+    if (nextBtn) nextBtn.addEventListener('click', () => {
+      if (!hubState.hasMore || hubState.loading) return;
+      if (scrollEl) scrollEl.scrollTo({ top: 0, behavior: 'smooth' });
+      loadScriptBloxFeed({ page: hubState.page + 1 });
+    });
+
+    const urlToggle = $('#hubLoadUrlToggle');
+    const urlBar = $('#hubUrlBar');
+    const urlInput = $('#hubUrlInput');
+    const urlClose = $('#hubUrlClose');
+    const urlFetch = $('#hubUrlFetch');
+    const urlHint = $('#hubUrlHint');
+    if (urlToggle && urlBar) urlToggle.addEventListener('click', () => {
+      const open = urlBar.hidden;
+      urlBar.hidden = !open;
+      urlToggle.classList.toggle('active', open);
+      urlToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (urlHint) { urlHint.textContent = HUB_URL_HINT_DEFAULT; urlHint.classList.remove('err'); }
+      if (open && urlInput) urlInput.focus();
+    });
+    if (urlClose) urlClose.addEventListener('click', closeHubUrlBar);
+    if (urlFetch) urlFetch.addEventListener('click', () => loadHubFromUrl(urlInput ? urlInput.value : ''));
+    if (urlInput) urlInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        loadHubFromUrl(urlInput.value);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        closeHubUrlBar();
+      }
+    });
+
+    const backdrop = $('#hubDetailBackdrop');
+    const closeBtn = $('#hubDetailClose');
+    if (closeBtn) closeBtn.addEventListener('click', closeHubDetail);
+    if (backdrop) backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) closeHubDetail();
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && backdrop && !backdrop.hidden) closeHubDetail();
+    });
+
+    const detailFav = $('#hubDetailFav');
+    if (detailFav) detailFav.addEventListener('click', () => {
+      if (hubState.detailKey) toggleHubFavorite(hubState.detailKey);
+    });
+    const detailRun = $('#hubDetailRun');
+    if (detailRun) detailRun.addEventListener('click', async () => {
+      try {
+        const key = hubState.detailKey;
+        if (!key) throw new Error('No script selected.');
+        const entry = hubFindEntry(key) || { id: key, title: textOf('#hubDetailTitle') || 'ScriptBlox Script' };
+        closeHubDetail();
+        await hubRunEntry(entry);
+      } catch (err) { toast((err && err.message) || String(err), 'err'); }
+    });
+    const detailLoad = $('#hubDetailLoad');
+    if (detailLoad) detailLoad.addEventListener('click', async () => {
+      try {
+        const key = hubState.detailKey;
+        if (!key) throw new Error('No script selected.');
+        const entry = hubFindEntry(key) || { id: key, title: textOf('#hubDetailTitle') || 'ScriptBlox Script' };
+        closeHubDetail();
+        await hubLoadEntry(entry);
+      } catch (err) { toast((err && err.message) || String(err), 'err'); }
+    });
+    const detailQueue = $('#hubDetailQueue');
+    if (detailQueue) detailQueue.addEventListener('click', async () => {
+      try {
+        const key = hubState.detailKey;
+        if (!key) throw new Error('No script selected.');
+        const entry = hubFindEntry(key) || { id: key, title: textOf('#hubDetailTitle') || 'ScriptBlox Script' };
+        await hubQueueEntry(entry);
+      } catch (err) { toast((err && err.message) || String(err), 'err'); }
+    });
+    const detailCopy = $('#hubDetailCopy');
+    if (detailCopy) detailCopy.addEventListener('click', async () => {
+      try {
+        const key = hubState.detailKey;
+        if (!key) throw new Error('No script selected.');
+        const entry = hubFindEntry(key) || { id: key, title: textOf('#hubDetailTitle') || 'ScriptBlox Script' };
+        const detail = await fetchScriptBloxDetail(entry);
+        const source = String(detail.script || '');
+        if (!source.trim()) throw new Error('ScriptBlox returned no source for this script.');
+        if (await copyTextToClipboard(source)) toast('Script source copied', 'ok');
+        else throw new Error('Clipboard unavailable');
+      } catch (err) { toast(`Copy failed: ${(err && err.message) || String(err)}`, 'err'); }
+    });
+    const detailReload = $('#hubDetailReload');
+    if (detailReload) detailReload.addEventListener('click', () => {
+      const key = hubState.detailKey;
+      if (key) openHubDetail(key, { force: true });
+    });
+
+    setHubStatus('Connecting to ScriptBlox...', '');
+    loadScriptBloxTrending();
+    loadScriptBloxFeed({ reset: true });
+  }
+
+  function textOf(sel) {
+    const el = $(sel);
+    return el ? (el.textContent || '').trim() : '';
   }
 
   async function launchPlace(placeId, label) {
@@ -1646,8 +2873,6 @@
     $('#fileSearch').addEventListener('input', renderFiles);
 
     // hub
-    $$('[data-hub-load]').forEach((b) => b.addEventListener('click', () => hubLoad(b.dataset.hubLoad)));
-    $$('[data-hub-run]').forEach((b) => b.addEventListener('click', () => hubRun(b.dataset.hubRun, b.dataset.hubTitle || b.dataset.hubRun)));
     $$('[data-launch-place]').forEach((b) => b.addEventListener('click', () => launchPlace(b.dataset.launchPlace, b.dataset.launchLabel || 'Roblox')));
     $$('[data-open-folder]').forEach((b) => b.addEventListener('click', () => {
       call('openFolder', { which: b.dataset.openFolder }).catch((err) => toast('Folder failed: ' + err.message, 'err'));
@@ -1735,6 +2960,7 @@
 
   async function init() {
     bindEvents();
+    initHub();
     try {
       const saved = JSON.parse(localStorage.getItem('bewst.collapsed') || '{}');
       state.collapsed.workspace = !!saved.workspace;

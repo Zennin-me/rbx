@@ -48,17 +48,22 @@ layout under `%LOCALAPPDATA%\bewst.me\` and `dist\bewst.me\`, copies the WebView
 UI assets (`bin\web\`) and `WebView2Loader.dll`, and creates the
 workspace/log/script/autoexec/assets folders used by the runtime and GUI.
 
-The **Script Hub** page bundles the smoke test, UNC (83/83), sUNC (84/84), and
-Myriad 2.4.0 suites, and can launch the Myriad test place
-(`79035306837882`) or the UNC/sUNC baseplate with attachment. The GUI is a
-small, compact warm-graphite liquid-glass desktop interface (920×610
-default, resizable; translucent panels, blurred backdrop, champagne accent,
-custom borderless chrome, Hanken Grotesk UI + JetBrains Mono code) rendered
-with HTML/CSS in WebView2: brand wordmark with a text-tab navigation rail and
-sliding accent underline (Editor, Hub, Logs), attached status chip, multi-tab
-Script Editor with Workspace/AutoExec file browser, index-style Script Hub
-rows (no card grid or decorative kickers), Executor Log, and Settings with
-Appearance + Developer mode controls. The
+The **Script Hub** page is a live ScriptBlox library (no bundled/premade
+scripts): it queries the ScriptBlox API for trending scripts, the browsable
+catalogue, and keyword search (`/api/script/trending`, `/api/script/fetch`,
+`/api/script/search`, and `/api/script/:id` details/source) through the GUI
+bridge, with filters (Verified, Keyless, Unpatched, Universal, Free, Paid),
+sorting, pagination, local favorites/usage stats, source preview, and import
+into the editor or direct execution. It can also fetch a raw URL into the
+editor and launch the Myriad test place (`79035306837882`) or the UNC/sUNC
+baseplate with attachment. The GUI is a small, compact warm-graphite
+liquid-glass desktop interface (920×610 default, resizable; translucent panels,
+blurred backdrop, champagne accent, custom borderless chrome, Hanken Grotesk UI
++ JetBrains Mono code) rendered with HTML/CSS in WebView2: brand wordmark with a
+text-tab navigation rail and sliding accent underline (Editor, Hub, Logs),
+attached status chip, multi-tab Script Editor with Workspace/AutoExec file
+browser, ScriptBlox Script Hub cards with detail previews, Executor Log, and
+Settings with Appearance + Developer mode controls. The
 Violations tab is hidden by default and enabled with
 Settings → Developer mode. The TP handler still exists at runtime; its old GUI
 tab was removed. Custom background images and animated GIFs can be chosen from
@@ -99,5 +104,5 @@ environment can create/destroy Instances. The previous
 Vulnerabilities 158/158 secured, UNC 83/83, sUNC 84/84, camera attached,
 Luamor Compatibility Tester all pass, FlowAuth Arbix Hub UI in place
 `537413528`, violation-reader injected check clean and self-test 6/6) is kept
-in git history for the retired build; re-run the bundled Script Hub suites and
-violation-reader against the active c1 client after deployment.
+in git history for the retired build; re-run the suites under `tests/harness/`
+and `violation-reader` against the active c1 client after deployment.

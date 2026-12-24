@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net.Http;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
@@ -18,43 +19,22 @@ public sealed class BridgeConfig
 /// <summary>Backs the WebView2 UI: files, executor CLI actions, violation checks and appearance settings.</summary>
 public sealed class AppBridge
 {
-    private const string SmokeScript =
-        "-- bewst.me Script Hub - smoke test\n" +
-        "local checks = {}\n" +
-        "local function check(name, fn)\n" +
-        "    local ok, res = pcall(fn)\n" +
-        "    local passed = ok and res and true or false\n" +
-        "    checks[#checks + 1] = { name = name, passed = passed, error = (not ok) and tostring(res) or nil }\n" +
-        "    print(string.format(\"[bewst.me smoke] %s %s%s\", passed and \"PASS\" or \"FAIL\", name, (not ok) and (\": \" .. tostring(res)) or \"\"))\n" +
-        "end\n" +
-        "check(\"executor globals\", function()\n" +
-        "    return type(getgenv) == \"function\" and type(hookfunction) == \"function\" and type(getrawmetatable) == \"function\" and type(getthreadidentity) == \"function\"\n" +
-        "end)\n" +
-        "check(\"game access\", function()\n" +
-        "    local players = game:GetService(\"Players\")\n" +
-        "    return players ~= nil and players.LocalPlayer ~= nil\n" +
-        "end)\n" +
-        "check(\"instance creation\", function()\n" +
-        "    local part = Instance.new(\"Part\")\n" +
-        "    local ok = part.ClassName == \"Part\"\n" +
-        "    part:Destroy()\n" +
-        "    return ok\n" +
-        "end)\n" +
-        "check(\"camera attached\", function()\n" +
-        "    local cam = workspace.CurrentCamera\n" +
-        "    return cam ~= nil and cam.CameraType == Enum.CameraType.Custom and cam.CameraSubject ~= nil\n" +
-        "end)\n" +
-        "local passed = 0\n" +
-        "for _, item in ipairs(checks) do if item.passed then passed += 1 end end\n" +
-        "print(string.format(\"[bewst.me smoke] %d/%d checks passed\", passed, #checks))\n" +
-        "return { ok = passed == #checks, passed = passed, total = #checks }\n";
-
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         PropertyNameCaseInsensitive = true,
         WriteIndented = true,
     };
+
+    private const int MaxRemoteScriptBytes = 4 * 1024 * 1024;
+    private static readonly HttpClient Http = CreateHttpClient();
+
+    private static HttpClient CreateHttpClient()
+    {
+        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(40) };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("bewst.me/2.0");
+        return client;
+    }
 
     private static readonly string[] ScriptExtensions = { ".lua", ".luau", ".txt" };
     private static readonly string[] BackgroundExtensions = { ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif" };
@@ -110,13 +90,10 @@ public sealed class AppBridge
             case "status": return await StatusAsync();
             case "attach": return await AttachCommandAsync();
             case "run": return await RunScriptCoreAsync(Str(args, "source"), Str(args, "mode", "exec"));
-            case "hubSource": return HubSource(Str(args, "key"));
-            case "hubRun":
-            {
-                var hub = HubSource(Str(args, "key"));
-                var result = await RunScriptCoreAsync(hub.Source, "exec");
-                return result;
-            }
+            case "scriptbloxScripts": return await ScriptBloxScriptsAsync(args);
+            case "scriptbloxTrending": return await ScriptBloxTrendingAsync();
+            case "scriptbloxDetail": return await ScriptBloxDetailAsync(Str(args, "id"));
+            case "fetchScriptUrl": return await FetchScriptUrlAsync(Str(args, "url"));
             case "launchPlace": return await LaunchPlaceAsync(Str(args, "placeId"), Str(args, "label", "Roblox"));
             case "listFiles": return ListFiles();
             case "readFile": return ReadFile(Str(args, "folder"), Str(args, "name"));
@@ -357,34 +334,424 @@ public sealed class AppBridge
         };
     }
 
-    // ---------------------------------------------------------------- hub
+    // ---------------------------------------------------------------- hub (ScriptBlox)
 
-    private sealed record HubSourceInfo(string Key, string Title, string FileName, string Source);
+    private const string ScriptBloxBaseUrl = "https://scriptblox.com";
+    private const int ScriptBloxMaxScriptBytes = 8 * 1024 * 1024;
+    private static readonly HashSet<string> ScriptBloxSortFields = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "views", "likeCount", "createdAt", "updatedAt", "dislikeCount", "accuracy",
+    };
 
-    private static string? ReadResource(string logicalName)
+    private static string SbStr(JsonElement el, string name)
+    {
+        if (el.ValueKind != JsonValueKind.Object || !el.TryGetProperty(name, out var v)) return "";
+        return v.ValueKind switch
+        {
+            JsonValueKind.String => v.GetString() ?? "",
+            JsonValueKind.Number => v.GetRawText(),
+            JsonValueKind.True => "true",
+            JsonValueKind.False => "false",
+            _ => "",
+        };
+    }
+
+    private static long SbLong(JsonElement el, string name)
+    {
+        if (el.ValueKind != JsonValueKind.Object || !el.TryGetProperty(name, out var v)) return 0;
+        if (v.ValueKind == JsonValueKind.Number)
+        {
+            if (v.TryGetInt64(out long l)) return l;
+            if (v.TryGetDouble(out double d) && !double.IsNaN(d) && !double.IsInfinity(d)) return (long)Math.Round(d);
+            return 0;
+        }
+        if (v.ValueKind == JsonValueKind.String && long.TryParse(v.GetString(), out long parsed)) return parsed;
+        return 0;
+    }
+
+    private static bool SbBool(JsonElement el, string name)
+    {
+        if (el.ValueKind != JsonValueKind.Object || !el.TryGetProperty(name, out var v)) return false;
+        if (v.ValueKind == JsonValueKind.True) return true;
+        if (v.ValueKind == JsonValueKind.String) return v.GetString()?.Equals("true", StringComparison.OrdinalIgnoreCase) == true;
+        return false;
+    }
+
+    private static string SbAbsoluteUrl(string raw)
+    {
+        string value = (raw ?? "").Trim();
+        if (value.Length == 0) return "";
+        if (value.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            value.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return value;
+        return ScriptBloxBaseUrl + (value.StartsWith('/') ? value : "/" + value);
+    }
+
+    private static Dictionary<string, object?> NormalizeScriptBloxScript(JsonElement script, bool includeDetail)
+    {
+        JsonElement game = default;
+        JsonElement owner = default;
+        bool hasGame = script.TryGetProperty("game", out game) && game.ValueKind == JsonValueKind.Object;
+        bool hasOwner = script.TryGetProperty("owner", out owner) && owner.ValueKind == JsonValueKind.Object;
+        string slug = SbStr(script, "slug");
+        string updated = SbStr(script, "lastUpdate");
+        if (updated.Length == 0) updated = SbStr(script, "updatedAt");
+        if (updated.Length == 0) updated = SbStr(script, "contentUpdatedAt");
+        if (updated.Length == 0) updated = SbStr(script, "createdAt");
+
+        var item = new Dictionary<string, object?>
+        {
+            ["id"] = SbStr(script, "_id"),
+            ["slug"] = slug,
+            ["title"] = SbStr(script, "title"),
+            ["gameId"] = hasGame ? SbLong(game, "gameId") : 0,
+            ["gameName"] = hasGame ? SbStr(game, "name") : "",
+            ["gameImage"] = hasGame ? SbAbsoluteUrl(SbStr(game, "imageUrl")) : "",
+            ["verified"] = SbBool(script, "verified"),
+            ["key"] = SbBool(script, "key"),
+            ["keyless"] = SbBool(script, "keyless"),
+            ["views"] = SbLong(script, "views"),
+            ["executes"] = SbLong(script, "executes"),
+            ["likes"] = SbLong(script, "likeCount"),
+            ["dislikes"] = SbLong(script, "dislikeCount"),
+            ["scriptType"] = SbStr(script, "scriptType"),
+            ["isUniversal"] = SbBool(script, "isUniversal"),
+            ["isPatched"] = SbBool(script, "isPatched"),
+            ["image"] = SbAbsoluteUrl(SbStr(script, "image")),
+            ["createdAt"] = SbStr(script, "createdAt"),
+            ["updatedAt"] = updated,
+            ["owner"] = hasOwner ? SbStr(owner, "username") : SbStr(script, "owner"),
+            ["ownerVerified"] = hasOwner && SbBool(owner, "verified"),
+            ["rawUrl"] = slug.Length > 0 ? $"{ScriptBloxBaseUrl}/raw/{Uri.EscapeDataString(slug)}" : "",
+        };
+
+        string features = SbStr(script, "features");
+        if (features.Length > 0) item["features"] = features;
+
+        if (includeDetail)
+        {
+            var tags = new List<string>();
+            if (script.TryGetProperty("tags", out var tagsEl) && tagsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var tag in tagsEl.EnumerateArray())
+                {
+                    if (tag.ValueKind != JsonValueKind.String) continue;
+                    string value = (tag.GetString() ?? "").Trim();
+                    if (value.Length > 0 && !tags.Contains(value)) tags.Add(value);
+                }
+            }
+            var credits = new List<string>();
+            if (script.TryGetProperty("credits", out var creditsEl) && creditsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var credit in creditsEl.EnumerateArray())
+                {
+                    if (credit.ValueKind != JsonValueKind.String) continue;
+                    string value = (credit.GetString() ?? "").Trim();
+                    if (value.Length > 0 && !credits.Contains(value)) credits.Add(value);
+                }
+            }
+            item["tags"] = tags;
+            item["credits"] = credits;
+            item["script"] = SbStr(script, "script");
+            item["keyLink"] = SbStr(script, "keyLink");
+            item["visibility"] = SbStr(script, "visibility");
+        }
+        return item;
+    }
+
+    private static bool TryReadScriptBloxMessage(string body, out string message)
+    {
+        message = "";
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("message", out var msgEl) &&
+                msgEl.ValueKind == JsonValueKind.String)
+            {
+                message = msgEl.GetString() ?? "";
+                return true;
+            }
+        }
+        catch { /* not JSON */ }
+        return false;
+    }
+
+    private static async Task<JsonElement> ScriptBloxJsonAsync(string relativePath, int timeoutSeconds = 35)
     {
         try
         {
-            using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(logicalName);
-            if (stream == null) return null;
-            using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-            return reader.ReadToEnd();
+            using var req = new HttpRequestMessage(HttpMethod.Get, ScriptBloxBaseUrl + relativePath);
+            req.Headers.Accept.ParseAdd("application/json");
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
+            using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+            string body = await resp.Content.ReadAsStringAsync(cts.Token);
+            if (!resp.IsSuccessStatusCode)
+            {
+                string detail = TryReadScriptBloxMessage(body, out string apiMessage) && !string.IsNullOrWhiteSpace(apiMessage)
+                    ? apiMessage
+                    : $"HTTP {(int)resp.StatusCode} {resp.ReasonPhrase}";
+                throw new InvalidOperationException("ScriptBlox request failed: " + detail);
+            }
+            if (body.Length > ScriptBloxMaxScriptBytes)
+                throw new InvalidOperationException("ScriptBlox response is too large.");
+
+            JsonElement root;
+            try
+            {
+                using var doc = JsonDocument.Parse(body);
+                root = doc.RootElement.Clone();
+            }
+            catch (JsonException)
+            {
+                throw new InvalidOperationException("ScriptBlox returned an invalid JSON response.");
+            }
+            if (root.ValueKind == JsonValueKind.Object &&
+                root.TryGetProperty("message", out var topMessage) &&
+                topMessage.ValueKind == JsonValueKind.String &&
+                !root.TryGetProperty("result", out _) &&
+                !root.TryGetProperty("script", out _))
+            {
+                throw new InvalidOperationException(topMessage.GetString() ?? "ScriptBlox request failed.");
+            }
+            return root;
         }
-        catch { return null; }
+        catch (TaskCanceledException)
+        {
+            throw new InvalidOperationException("ScriptBlox request timed out.");
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new InvalidOperationException("Could not reach ScriptBlox: " + ex.Message);
+        }
     }
 
-    private static HubSourceInfo HubSource(string key)
+    private static async Task<string> ScriptBloxTextAsync(string relativePath, int timeoutSeconds = 35)
     {
-        return key.ToLowerInvariant() switch
+        try
         {
-            "smoke" => new HubSourceInfo("smoke", "Smoke Test", "smoke_test.lua", SmokeScript),
-            "unc" => new HubSourceInfo("unc", "UNC Environment Check", "unc_check.luau",
-                ReadResource("bewst.me.Resources.UNC.luau") ?? throw new InvalidOperationException("Bundled UNC script is unavailable.")),
-            "sunc" => new HubSourceInfo("sunc", "sUNC Test", "sunc_check.luau",
-                ReadResource("bewst.me.Resources.sUNC.luau") ?? throw new InvalidOperationException("Bundled sUNC script is unavailable.")),
-            "myriad" => new HubSourceInfo("myriad", "Myriad Standards & Vulnerabilities", "myriad_test.luau",
-                ReadResource("bewst.me.Resources.Myriad.luau") ?? throw new InvalidOperationException("Bundled Myriad script is unavailable.")),
-            _ => throw new InvalidOperationException("Unknown hub entry: " + key),
+            using var req = new HttpRequestMessage(HttpMethod.Get, ScriptBloxBaseUrl + relativePath);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
+            using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+            if (!resp.IsSuccessStatusCode)
+                throw new InvalidOperationException($"ScriptBlox raw source request failed: HTTP {(int)resp.StatusCode} {resp.ReasonPhrase}");
+            string body = await resp.Content.ReadAsStringAsync(cts.Token);
+            if (body.Length > ScriptBloxMaxScriptBytes)
+                throw new InvalidOperationException("ScriptBlox script source is too large.");
+            return body;
+        }
+        catch (TaskCanceledException)
+        {
+            throw new InvalidOperationException("ScriptBlox raw source request timed out.");
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new InvalidOperationException("Could not reach ScriptBlox: " + ex.Message);
+        }
+    }
+
+    private async Task<object> ScriptBloxScriptsAsync(JsonElement args)
+    {
+        string query = Str(args, "query").Trim();
+        if (query.Length > 120) query = query[..120];
+        int page = Math.Clamp(Int(args, "page", 1), 1, 10000);
+        int max = Math.Clamp(Int(args, "max", 12), 1, 20);
+        string sortBy = Str(args, "sortBy", "views");
+        if (!ScriptBloxSortFields.Contains(sortBy)) sortBy = "views";
+        string order = Str(args, "order", "desc").Equals("asc", StringComparison.OrdinalIgnoreCase) ? "asc" : "desc";
+        bool search = query.Length > 0;
+
+        var parameters = new List<string>
+        {
+            "page=" + page,
+            "max=" + max,
+            "sortBy=" + Uri.EscapeDataString(sortBy),
+            "order=" + order,
+        };
+        if (search) parameters.Insert(0, "q=" + Uri.EscapeDataString(query));
+        if (Bool(args, "verified")) parameters.Add("verified=1");
+        if (Bool(args, "keyless")) parameters.Add("key=0");
+        if (Bool(args, "unpatched")) parameters.Add("patched=0");
+        if (Bool(args, "universal")) parameters.Add("universal=1");
+        string mode = Str(args, "mode").Trim().ToLowerInvariant();
+        if (mode is "free" or "paid") parameters.Add("mode=" + mode);
+        string placeId = Str(args, "placeId").Trim();
+        if (placeId.Length > 0 && ulong.TryParse(placeId, out _)) parameters.Add("placeId=" + placeId);
+
+        string endpoint = search ? "/api/script/search" : "/api/script/fetch";
+        JsonElement root = await ScriptBloxJsonAsync(endpoint + "?" + string.Join("&", parameters));
+        if (!root.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Object ||
+            !result.TryGetProperty("scripts", out var scriptsEl) || scriptsEl.ValueKind != JsonValueKind.Array)
+            throw new InvalidOperationException("ScriptBlox response did not include a scripts list.");
+
+        var scripts = new List<Dictionary<string, object?>>();
+        foreach (var script in scriptsEl.EnumerateArray())
+        {
+            if (script.ValueKind == JsonValueKind.Object)
+                scripts.Add(NormalizeScriptBloxScript(script, false));
+        }
+
+        int totalPages = 1;
+        if (result.TryGetProperty("totalPages", out var totalEl) && totalEl.ValueKind == JsonValueKind.Number &&
+            totalEl.TryGetInt32(out int total) && total >= 1)
+            totalPages = total;
+        int nextPage = 0;
+        if (result.TryGetProperty("nextPage", out var nextEl) && nextEl.ValueKind == JsonValueKind.Number &&
+            nextEl.TryGetInt32(out int next))
+            nextPage = next;
+        bool hasMore = totalPages > page || nextPage > page;
+
+        return new
+        {
+            query,
+            endpoint = search ? "search" : "fetch",
+            page,
+            max,
+            totalPages,
+            nextPage,
+            hasMore,
+            count = scripts.Count,
+            scripts,
+            fetchedAt = DateTimeOffset.UtcNow.ToString("o"),
+        };
+    }
+
+    private async Task<object> ScriptBloxTrendingAsync()
+    {
+        JsonElement root = await ScriptBloxJsonAsync("/api/script/trending");
+        if (!root.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Object ||
+            !result.TryGetProperty("scripts", out var scriptsEl) || scriptsEl.ValueKind != JsonValueKind.Array)
+            throw new InvalidOperationException("ScriptBlox trending response did not include a scripts list.");
+
+        var scripts = new List<Dictionary<string, object?>>();
+        foreach (var script in scriptsEl.EnumerateArray())
+        {
+            if (script.ValueKind == JsonValueKind.Object)
+                scripts.Add(NormalizeScriptBloxScript(script, false));
+        }
+        return new
+        {
+            count = scripts.Count,
+            scripts,
+            fetchedAt = DateTimeOffset.UtcNow.ToString("o"),
+        };
+    }
+
+    private async Task<object> ScriptBloxDetailAsync(string rawId)
+    {
+        string identifier = (rawId ?? "").Trim();
+        if (identifier.Length == 0)
+            throw new InvalidOperationException("Missing ScriptBlox script id.");
+        if (identifier.Length > 160) identifier = identifier[..160];
+
+        string escaped = Uri.EscapeDataString(identifier);
+        JsonElement root = await ScriptBloxJsonAsync("/api/script/" + escaped);
+        if (!root.TryGetProperty("script", out var scriptEl) || scriptEl.ValueKind != JsonValueKind.Object)
+            throw new InvalidOperationException("ScriptBlox returned no script data.");
+
+        var detail = NormalizeScriptBloxScript(scriptEl, true);
+        if (detail.TryGetValue("script", out var sourceObj) && string.IsNullOrWhiteSpace(sourceObj as string))
+        {
+            try
+            {
+                string raw = await ScriptBloxTextAsync("/api/script/raw/" + escaped);
+                if (!string.IsNullOrWhiteSpace(raw)) detail["script"] = raw;
+            }
+            catch { /* keep empty source; UI reports it */ }
+        }
+        return detail;
+    }
+
+    private static string NormalizeScriptUrl(string rawUrl)
+    {
+        string trimmed = (rawUrl ?? "").Trim();
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            throw new InvalidOperationException("Enter a full http(s) URL to a raw Lua/Luau script.");
+
+        if (uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase))
+        {
+            var parts = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length >= 5 && parts[2].Equals("blob", StringComparison.OrdinalIgnoreCase))
+            {
+                string rest = string.Join('/', parts.Skip(4));
+                uri = new Uri($"https://raw.githubusercontent.com/{parts[0]}/{parts[1]}/{parts[3]}/{rest}");
+            }
+        }
+        return uri.AbsoluteUri;
+    }
+
+    private static string SafeDownloadName(string rawName)
+    {
+        string name = Path.GetFileName(Uri.UnescapeDataString(rawName ?? ""));
+        if (string.IsNullOrWhiteSpace(name)) name = "script.luau";
+        var invalid = Path.GetInvalidFileNameChars();
+        name = new string(name.Where(c => !invalid.Contains(c)).ToArray()).Trim();
+        if (name.Length == 0) name = "script.luau";
+        if (name.Length > 80) name = name[..80];
+        if (Path.GetExtension(name).Length == 0) name += ".luau";
+        return name;
+    }
+
+    private async Task<object> FetchScriptUrlAsync(string rawUrl)
+    {
+        string url = NormalizeScriptUrl(rawUrl);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        using var response = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException($"Download failed: HTTP {(int)response.StatusCode} {response.ReasonPhrase}");
+
+        long? declared = response.Content.Headers.ContentLength;
+        if (declared.HasValue && declared.Value > MaxRemoteScriptBytes)
+            throw new InvalidOperationException("Script is too large (limit 4 MB).");
+
+        await using var stream = await response.Content.ReadAsStreamAsync(cts.Token);
+        using var memory = new MemoryStream();
+        byte[] buffer = new byte[81920];
+        int read;
+        while ((read = await stream.ReadAsync(buffer, 0, buffer.Length, cts.Token)) > 0)
+        {
+            if (memory.Length + read > MaxRemoteScriptBytes)
+                throw new InvalidOperationException("Script is too large (limit 4 MB).");
+            memory.Write(buffer, 0, read);
+        }
+
+        byte[] bytes = memory.ToArray();
+        string source;
+        try
+        {
+            source = new UTF8Encoding(false, true).GetString(bytes);
+        }
+        catch (DecoderFallbackException)
+        {
+            throw new InvalidOperationException("URL did not return a UTF-8 text script.");
+        }
+        if (source.Length > 0 && source[0] == '\uFEFF') source = source[1..];
+        if (source.IndexOf('\0') >= 0)
+            throw new InvalidOperationException("URL returned binary content, not a Lua/Luau script.");
+
+        string trimmed = source.TrimStart();
+        if (trimmed.StartsWith("<", StringComparison.Ordinal) ||
+            trimmed.StartsWith("<!doctype", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("<html", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("URL returned HTML, not a raw Lua script. Use a raw script URL (for example raw.githubusercontent.com/...).");
+        if (trimmed.Length == 0)
+            throw new InvalidOperationException("The downloaded script is empty.");
+
+        var uri = new Uri(url);
+        string fileName = SafeDownloadName(uri.Segments.Length > 0 ? uri.Segments[^1] : "script.luau");
+        string title = Path.GetFileNameWithoutExtension(fileName);
+        if (string.IsNullOrWhiteSpace(title)) title = "Remote Script";
+        int lines = 1;
+        foreach (char c in source) if (c == '\n') lines++;
+        return new
+        {
+            url,
+            originalUrl = rawUrl.Trim(),
+            fileName,
+            title,
+            source,
+            bytes = bytes.Length,
+            lines,
         };
     }
 

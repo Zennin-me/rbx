@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <title>bewst.me</title>
-<link rel="stylesheet" href="styles.css?v=17">
+<link rel="stylesheet" href="styles.css?v=19">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true">
@@ -136,70 +136,63 @@
       </div>
     </section>
 
-    <!-- ============================ Script Hub ============================ -->
+            <!-- ============================ Script Hub ============================ -->
     <section class="page" id="page-hub" data-page="hub">
-      <div class="page-head">
+      <div class="page-head hub-head">
         <div>
           <h1>Script Hub</h1>
-          <p class="sub">Bundled suites and launch places</p>
+          <p class="sub">Live script library from ScriptBlox — search, inspect, load into the editor, or execute in one click.</p>
         </div>
         <div class="head-actions">
-          <button class="btn outline sm" data-launch-place="79035306837882" data-launch-label="Myriad test place"><svg class="ic"><use href="#i-play"/></svg>Myriad Place</button>
-          <button class="btn outline sm" data-launch-place="4483381587" data-launch-label="UNC/sUNC baseplate"><svg class="ic"><use href="#i-globe"/></svg>Baseplate</button>
+          <div class="search-box hub-search"><svg class="ic"><use href="#i-search"/></svg><input id="hubSearchInput" placeholder="Search ScriptBlox..." aria-label="Search ScriptBlox" title="Search ScriptBlox (Ctrl+K)" autocomplete="off" spellcheck="false"></div>
+          <button class="btn outline sm" id="hubLoadUrlToggle" type="button" title="Fetch a raw script URL into the editor" aria-expanded="false"><svg class="ic"><use href="#i-link"/></svg>Load URL</button>
+          <button class="btn ghost sm" id="hubRefreshBtn" type="button" title="Refresh ScriptBlox feed and trending" aria-label="Refresh ScriptBlox feed"><svg class="ic"><use href="#i-refresh"/></svg></button>
         </div>
       </div>
-      <div class="page-scroll">
-        <div class="glass hub-section">
-          <div class="section-head">
-            <h2 class="section-title">Test suites</h2>
-            <span class="section-status" id="hubStatus">Pick Run or Launch — Roblox attaches automatically.</span>
+      <div class="glass hub-import-bar" id="hubUrlBar" hidden>
+        <div class="hub-import-row">
+          <span class="hub-import-label"><svg class="ic"><use href="#i-link"/></svg>Load script from URL</span>
+          <input id="hubUrlInput" type="url" placeholder="https://raw.githubusercontent.com/user/repo/main/script.luau" aria-label="Raw script URL" spellcheck="false" autocomplete="off">
+          <button class="btn primary sm" id="hubUrlFetch" type="button"><svg class="ic"><use href="#i-bolt"/></svg>Load in Editor</button>
+          <button class="btn ghost sm" id="hubUrlClose" type="button">Cancel</button>
+        </div>
+        <div class="hub-import-hint" id="hubUrlHint">Paste a raw Lua/Luau script URL. GitHub blob links are converted to raw automatically. The script opens in the editor and is not added to the ScriptBlox library.</div>
+      </div>
+      <div class="hub-toolbar">
+        <div class="hub-categories" id="hubFilters" role="group" aria-label="Script filters"></div>
+        <div class="hub-toolbar-right">
+          <button class="btn ghost sm hub-fav-filter" id="hubFavFilter" type="button" title="Show favorites only" aria-pressed="false"><svg class="ic"><use href="#i-sparkle"/></svg>Favorites</button>
+          <select id="hubSort" class="hub-sort" aria-label="Sort scripts">
+            <option value="views">Most viewed</option>
+            <option value="likeCount">Most liked</option>
+            <option value="updatedAt">Recently updated</option>
+            <option value="createdAt">Newest</option>
+          </select>
+        </div>
+      </div>
+      <div class="page-scroll hub-scroll" id="hubScroll">
+        <div class="hub-featured-wrap" id="hubTrendingWrap">
+          <div class="section-head hub-section-head">
+            <h2 class="hub-eyebrow"><svg class="ic"><use href="#i-sparkle"/></svg>Trending on ScriptBlox</h2>
+            <span class="hub-eyebrow-note">Live from the community</span>
           </div>
-          <div class="suite-list">
-            <div class="suite-row" style="--suite-rgb: 132, 214, 172">
-              <span class="suite-dot" aria-hidden="true"></span>
-              <div class="row-main">
-                <div class="row-title-line"><h3 class="row-title">Smoke Test</h3><span class="tag">4 checks</span></div>
-                <p class="row-desc">Sanity check for executor globals, game access, Instance creation and camera attachment.</p>
-              </div>
-              <div class="row-actions">
-                <button class="btn ghost xs" data-hub-load="smoke"><svg class="ic"><use href="#i-file"/></svg>Load</button>
-                <button class="btn outline xs" data-hub-run="smoke" data-hub-title="Smoke Test"><svg class="ic fill"><use href="#i-play"/></svg>Run</button>
-              </div>
-            </div>
-            <div class="suite-row" style="--suite-rgb: 152, 190, 255">
-              <span class="suite-dot" aria-hidden="true"></span>
-              <div class="row-main">
-                <div class="row-title-line"><h3 class="row-title">UNC Environment Check</h3><span class="tag">83 checks</span></div>
-                <p class="row-desc">Canonical UNC environment check. Output appears in the Roblox console (F9).</p>
-              </div>
-              <div class="row-actions">
-                <button class="btn ghost xs" data-hub-load="unc"><svg class="ic"><use href="#i-file"/></svg>Load</button>
-                <button class="btn outline xs" data-hub-run="unc" data-hub-title="UNC Environment Check"><svg class="ic fill"><use href="#i-play"/></svg>Run</button>
-              </div>
-            </div>
-            <div class="suite-row" style="--suite-rgb: 230, 194, 130">
-              <span class="suite-dot" aria-hidden="true"></span>
-              <div class="row-main">
-                <div class="row-title-line"><h3 class="row-title">sUNC Test</h3><span class="tag">84 checks</span></div>
-                <p class="row-desc">Canonical sUNC test suite. Output appears in the Roblox console (F9).</p>
-              </div>
-              <div class="row-actions">
-                <button class="btn ghost xs" data-hub-load="sunc"><svg class="ic"><use href="#i-file"/></svg>Load</button>
-                <button class="btn outline xs" data-hub-run="sunc" data-hub-title="sUNC Test"><svg class="ic fill"><use href="#i-play"/></svg>Run</button>
-              </div>
-            </div>
-            <div class="suite-row" style="--suite-rgb: 236, 168, 170">
-              <span class="suite-dot" aria-hidden="true"></span>
-              <div class="row-main">
-                <div class="row-title-line"><h3 class="row-title">Myriad Standards &amp; Vulnerabilities</h3><span class="tag">Suite</span></div>
-                <p class="row-desc">Myriad 2.4.0 Standards and Vulnerabilities suite bundled for the pinned target.</p>
-              </div>
-              <div class="row-actions">
-                <button class="btn ghost xs" data-hub-load="myriad"><svg class="ic"><use href="#i-file"/></svg>Load</button>
-                <button class="btn outline xs" data-hub-run="myriad" data-hub-title="Myriad Standards &amp; Vulnerabilities"><svg class="ic fill"><use href="#i-play"/></svg>Run</button>
-              </div>
-            </div>
+          <div class="hub-featured" id="hubTrending"></div>
+        </div>
+        <div class="hub-library-head">
+          <div class="hub-library-title">
+            <h2 class="section-title" id="hubGridTitle">Browse scripts</h2>
+            <span class="hub-library-sub" id="hubGridSub">Loading the ScriptBlox catalogue...</span>
           </div>
+          <div class="hub-library-side">
+            <span class="section-status hub-status" id="hubStatus">Connecting to ScriptBlox...</span>
+            <span class="hub-count-pill" id="hubCountPill">0 scripts</span>
+          </div>
+        </div>
+        <div class="hub-grid" id="hubGrid"></div>
+        <div class="hub-pagination" id="hubPagination" hidden>
+          <button class="btn ghost sm" id="hubPrevBtn" type="button"><svg class="ic"><use href="#i-chevron"/></svg>Previous</button>
+          <span class="hub-page-info" id="hubPageInfo">Page 1</span>
+          <button class="btn outline sm" id="hubNextBtn" type="button">Next<svg class="ic chev-next"><use href="#i-chevron"/></svg></button>
         </div>
         <div class="glass hub-section">
           <div class="section-head"><h2 class="section-title">Places and folders</h2></div>
@@ -216,7 +209,7 @@
             <div class="place-row">
               <div class="row-main">
                 <h3 class="row-title">UNC / sUNC Baseplate</h3>
-                <p class="row-desc">Recommended baseplate for the UNC and sUNC suites (place 4483381587).</p>
+                <p class="row-desc">Recommended baseplate for executor compatibility checks (place 4483381587).</p>
               </div>
               <div class="row-actions">
                 <button class="btn outline xs" data-launch-place="4483381587" data-launch-label="UNC/sUNC baseplate"><svg class="ic fill"><use href="#i-play"/></svg>Launch</button>
@@ -225,10 +218,19 @@
             <div class="place-row">
               <div class="row-main">
                 <h3 class="row-title">Workspace Folder</h3>
-                <p class="row-desc">Open the workspace used by readfile, writefile, listfiles and bundled tests.</p>
+                <p class="row-desc">Open the workspace used by readfile, writefile, listfiles and saved scripts.</p>
               </div>
               <div class="row-actions">
                 <button class="btn ghost xs" data-open-folder="workspace"><svg class="ic"><use href="#i-folder"/></svg>Open folder</button>
+              </div>
+            </div>
+            <div class="place-row">
+              <div class="row-main">
+                <h3 class="row-title">Scripts Folder</h3>
+                <p class="row-desc">Local scripts available to loadfile and the editor file browser.</p>
+              </div>
+              <div class="row-actions">
+                <button class="btn ghost xs" data-open-folder="scripts"><svg class="ic"><use href="#i-folder"/></svg>Open folder</button>
               </div>
             </div>
           </div>
@@ -236,7 +238,7 @@
       </div>
     </section>
 
-    <!-- ============================ Violations ============================ -->
+<!-- ============================ Violations ============================ -->
     <section class="page" id="page-violations" data-page="violations">
       <div class="page-head">
         <div>
@@ -389,8 +391,42 @@
     </div>
   </div>
 
-  <div id="toasts"></div>
+    <div class="modal-backdrop hub-detail-backdrop" id="hubDetailBackdrop" hidden>
+    <div class="glass hub-detail-card" role="dialog" aria-modal="true" aria-labelledby="hubDetailTitle">
+      <div class="hub-detail-head">
+        <div class="script-icon lg" id="hubDetailIcon">SB</div>
+        <div class="hub-detail-heading">
+          <div class="hub-detail-title-line"><h2 id="hubDetailTitle">Script</h2><div class="hub-detail-badges" id="hubDetailBadge"></div></div>
+          <p class="hub-detail-meta" id="hubDetailMeta"></p>
+        </div>
+        <button class="icon-btn" id="hubDetailClose" type="button" title="Close" aria-label="Close script details"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="hub-detail-body">
+        <div class="hub-detail-info">
+          <p class="hub-detail-desc" id="hubDetailDesc"></p>
+          <div class="script-tags" id="hubDetailTags"></div>
+          <div class="hub-detail-stats" id="hubDetailStats"></div>
+          <div class="hub-detail-actions">
+            <button class="btn primary sm" id="hubDetailRun" type="button"><svg class="ic fill"><use href="#i-play"/></svg>Run</button>
+            <button class="btn outline sm" id="hubDetailLoad" type="button"><svg class="ic"><use href="#i-file"/></svg>Load in Editor</button>
+            <button class="btn ghost sm" id="hubDetailQueue" type="button"><svg class="ic"><use href="#i-save"/></svg>Queue</button>
+            <button class="btn ghost sm" id="hubDetailCopy" type="button"><svg class="ic"><use href="#i-copy"/></svg>Copy source</button>
+            <button class="btn ghost sm" id="hubDetailFav" type="button"><svg class="ic"><use href="#i-sparkle"/></svg>Favorite</button>
+          </div>
+        </div>
+        <div class="hub-detail-code">
+          <div class="hub-code-head">
+            <span id="hubDetailCodeMeta">ScriptBlox source preview</span>
+            <button class="btn ghost xs" id="hubDetailReload" type="button" title="Re-fetch source from ScriptBlox"><svg class="ic"><use href="#i-refresh"/></svg>Reload</button>
+          </div>
+          <pre class="hub-code-preview" id="hubDetailCode">Select a script to preview its source.</pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<div id="toasts"></div>
 </div>
-<script src="app.js?v=17"></script>
+<script src="app.js?v=19"></script>
 </body>
 </html>
