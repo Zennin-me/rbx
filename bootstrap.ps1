@@ -2,14 +2,27 @@ param(
     [switch]$SkipBuild,
     [switch]$Launch,
     [switch]$NoDesktopShortcut,
-    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA "bewst.me"),
-    [string]$DistDir = (Join-Path $PSScriptRoot "dist\bewst.me")
+    [switch]$Dev,
+    [string]$InstallDir = "",
+    [string]$DistDir = ""
 )
 $ErrorActionPreference = "Stop"
 $repo = $PSScriptRoot
 
+# -Dev installs the dev loader: BEWST_DEV rbx-exec.exe (no gate, no locker
+# page) plus the same DLL/GUI assets, into its own folder so it never
+# overwrites the release install.
+if (-not $InstallDir) {
+    $InstallDir = Join-Path $env:LOCALAPPDATA $(if ($Dev) { "bewst.me-dev" } else { "bewst.me" })
+}
+if (-not $DistDir) {
+    $DistDir = Join-Path $repo $(if ($Dev) { "dist\bewst.me-dev" } else { "dist\bewst.me" })
+}
+
 if (-not $SkipBuild) {
-    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo "executor\build.ps1")
+    $buildArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $repo "executor\build.ps1"))
+    if ($Dev) { $buildArgs += "-Dev" }
+    & powershell @buildArgs
     if ($LASTEXITCODE -ne 0) { throw "executor build failed" }
 }
 
@@ -21,7 +34,7 @@ function Initialize-BewstLayout([string]$root) {
 Initialize-BewstLayout $InstallDir
 Initialize-BewstLayout $DistDir
 
-$binSrc = Join-Path $repo "executor\bin"
+$binSrc = Join-Path $repo $(if ($Dev) { "executor\bin\dev" } else { "executor\bin" })
 $binaries = @("bewst.me.exe", "rbx-exec.exe", "executor.dll", "violation-reader.exe", "WebView2Loader.dll")
 foreach ($destRoot in @($InstallDir, $DistDir)) {
     foreach ($b in $binaries) {
@@ -66,11 +79,12 @@ print("Hello from bewst.me!", me and me.Name or "(not in game yet)")
         Set-Content -Path $welcomePath -Value $welcome -Encoding ASCII
     }
     $autoReadme = Join-Path $destRoot "autoexec\README.md"
-    Set-Content -Path $autoReadme -Value "Place `.lua` or `.luau` scripts here. They run automatically each time the executor attaches or re-initializes." -Encoding ASCII
+    Set-Content -Path $autoReadme -Value "Place ``.lua`` or ``.luau`` scripts here. They run automatically each time the executor attaches or re-initializes." -Encoding ASCII
     $oldAutoReadme = Join-Path $destRoot "autoexec\README.txt"
     if (Test-Path $oldAutoReadme) { Remove-Item $oldAutoReadme -Force }
+    $gateNote = if ($Dev) { "dev loader: licence gate compiled out (BEWST_DEV), no unlock page" } else { "release loader: licence gate (locker unlock, or bewst-premium.auth beside rbx-exec.exe)" }
     $readme = @"
-bewst.me layout
+bewst.me layout  [$gateNote]
   bin\        bewst.me.exe (WebView2 liquid-glass UI), rbx-exec.exe, executor.dll,
               violation-reader.exe, WebView2Loader.dll, web\ (UI assets)
   profiles\   generated executor_profile.hpp + active version
@@ -90,8 +104,9 @@ if (-not $NoDesktopShortcut) {
     try {
         $desktop = [Environment]::GetFolderPath("Desktop")
         if ($desktop) {
+            $linkName = if ($Dev) { "bewst.me (dev).lnk" } else { "bewst.me.lnk" }
             $ws = New-Object -ComObject WScript.Shell
-            $lnk = $ws.CreateShortcut((Join-Path $desktop "bewst.me.lnk"))
+            $lnk = $ws.CreateShortcut((Join-Path $desktop $linkName))
             $lnk.TargetPath = Join-Path $InstallDir "bin\bewst.me.exe"
             $lnk.WorkingDirectory = Join-Path $InstallDir "bin"
             $lnk.IconLocation = Join-Path $InstallDir "bin\bewst.me.exe,0"

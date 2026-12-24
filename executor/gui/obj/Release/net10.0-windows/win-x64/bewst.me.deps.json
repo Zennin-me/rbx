@@ -21,8 +21,7 @@
       "Microsoft.Web.WebView2/1.0.4402.50": {
         "native": {
           "runtimes/win-x64/native/WebView2Loader.dll": {
-            "fileVersion": "1.0.4402.50",
-            "localPath": "WebView2Loader.dll"
+            "fileVersion": "1.0.4402.50"
           }
         }
       },

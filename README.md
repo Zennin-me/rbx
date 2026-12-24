@@ -43,6 +43,23 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\bootstrap.ps1
 # after a Roblox update: powershell -File .\executor\build.ps1 -RefreshProfile
 ```
 
+The release loader is licence-gated (`executor/auth/`, the drop-in gate from
+`C:\DEV\bewst auth`): version floor, then `bewst-premium.auth` beside
+`rbx-exec.exe` if present, then the locker unlock and key redeem. The gate runs
+in `rbx-exec.exe` before any guarded command and consumes the single-use launch
+session immediately before injection; the GUI asks the CLI whether the gate is
+live before it creates its shell. Build the dev loader — same product, gate
+compiled out, no locker page — with:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\executor\build.ps1 -Dev
+# or install it to %LOCALAPPDATA%\bewst.me-dev:
+powershell -NoProfile -ExecutionPolicy Bypass -File .\bootstrap.ps1 -Dev
+```
+
+`bin\dev\` is the dev loader; `bin\` stays the release build. See
+`executor/auth/INTEGRATION.md`.
+
 The bootstrapper builds into `%TEMP%\bewst.me-build\obj`, installs a clean
 layout under `%LOCALAPPDATA%\bewst.me\` and `dist\bewst.me\`, copies the WebView2
 UI assets (`bin\web\`) and `WebView2Loader.dll`, and creates the

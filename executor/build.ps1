@@ -3,6 +3,7 @@ param(
     [switch]$DllOnly,
     [switch]$SkipReader,
     [switch]$SkipGui,
+    [switch]$Dev,
     [string]$RobloxVersion = "",
     [switch]$RefreshProfile,
     [switch]$NoProfileSync
@@ -10,8 +11,10 @@ param(
 $ErrorActionPreference = "Stop"
 $here = $PSScriptRoot
 $bin = Join-Path $here "bin"
+$devBin = Join-Path $bin "dev"
 $ws = Split-Path $here -Parent
 New-Item -ItemType Directory -Force -Path $bin | Out-Null
+if ($Dev) { New-Item -ItemType Directory -Force -Path $devBin | Out-Null }
 
 if (-not $NoProfileSync) {
     $sync = Join-Path $here "sync_profile.ps1"
@@ -29,19 +32,37 @@ if (Get-Process RobloxPlayerBeta -ErrorAction SilentlyContinue) {
 }
 
 if (-not $DllOnly) {
-    & cmd.exe /c "`"$here\src\build_cli.bat`""
+    # -Dev compiles BEWST_DEV into rbx-exec.exe: the licence gate is not linked,
+    # so the dev loader never opens a locker or asks for an unlock.
+    $cliArgs = if ($Dev) { @('/c', "`"$here\src\build_cli.bat`" dev") } else { @('/c', "`"$here\src\build_cli.bat`"") }
+    & cmd.exe @cliArgs
     if ($LASTEXITCODE -ne 0) { throw "CLI build failed" }
+    if ($Dev) { Write-Host "[+] built $(Join-Path $devBin 'rbx-exec.exe') (dev loader, gate compiled out)" }
 }
 if (-not $CliOnly) {
     & cmd.exe /c "`"$here\src\build_dll.bat`""
     if ($LASTEXITCODE -ne 0) { throw "DLL build failed" }
+    if ($Dev) { Copy-Item (Join-Path $bin "executor.dll") (Join-Path $devBin "executor.dll") -Force }
 }
 if (-not $DllOnly -and -not $SkipGui) {
     $guiProject = Join-Path $here "gui\bewst.me.csproj"
     if (Test-Path $guiProject) {
         $guiOut = Join-Path $env:TEMP "bewst.me-gui-publish"
         Remove-Item $guiOut -Recurse -Force -ErrorAction SilentlyContinue
-        & dotnet publish $guiProject -c Release -r win-x64 --self-contained false -o $guiOut -v quiet
+        # The GUI targets net10.0-windows; a machine that only carries an older
+        # SDK fails restore with NETSDK1045, so pick a dotnet that has a 10.x SDK.
+        $dotnet = "dotnet"
+        $candidates = @()
+        $onPath = Get-Command dotnet.exe -ErrorAction SilentlyContinue
+        if ($onPath) { $candidates += $onPath.Source }
+        $candidates += (Join-Path $env:LOCALAPPDATA "dotnet10\dotnet.exe")
+        $candidates += (Join-Path $env:ProgramFiles "dotnet\dotnet.exe")
+        foreach ($candidate in $candidates) {
+            if (-not (Test-Path $candidate)) { continue }
+            $sdks = & $candidate --list-sdks 2>$null
+            if ($sdks -match '(?m)^\s*10\.') { $dotnet = $candidate; break }
+        }
+        & $dotnet publish $guiProject -c Release -r win-x64 --self-contained false -o $guiOut -v quiet
         if ($LASTEXITCODE -ne 0) { throw "GUI build failed" }
         Copy-Item (Join-Path $guiOut "bewst.me.exe") (Join-Path $bin "bewst.me.exe") -Force
         if (Test-Path (Join-Path $guiOut "WebView2Loader.dll")) {
@@ -66,4 +87,19 @@ if (-not $SkipReader) {
         Copy-Item (Join-Path $ws "violation-reader\bin\violation-reader.exe") (Join-Path $bin "violation-reader.exe") -Force
     }
 }
+
+if ($Dev) {
+    # The dev loader is a complete folder so it can be launched without
+    # touching the release build in bin\.
+    foreach ($file in @("bewst.me.exe", "WebView2Loader.dll", "violation-reader.exe", "executor.dll")) {
+        $src = Join-Path $bin $file
+        if (Test-Path $src) { Copy-Item $src (Join-Path $devBin $file) -Force }
+    }
+    if (Test-Path (Join-Path $bin "web")) {
+        Remove-Item (Join-Path $devBin "web") -Recurse -Force -ErrorAction SilentlyContinue
+        Copy-Item (Join-Path $bin "web") (Join-Path $devBin "web") -Recurse -Force
+    }
+    Write-Host "[+] dev loader: $devBin (no gate, no locker page)"
+}
+
 Write-Host "[+] build complete: $bin"

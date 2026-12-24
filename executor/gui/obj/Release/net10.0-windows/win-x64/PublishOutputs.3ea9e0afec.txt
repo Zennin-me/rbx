@@ -1,0 +1,14 @@
+C:\Users\9\AppData\Local\Temp\gui-publish3\web\app.js
+C:\Users\9\AppData\Local\Temp\gui-publish3\web\assets\default-bg.svg
+C:\Users\9\AppData\Local\Temp\gui-publish3\web\assets\fonts\hanken-grotesk-latin-ext.woff2
+C:\Users\9\AppData\Local\Temp\gui-publish3\web\assets\fonts\hanken-grotesk-latin.woff2
+C:\Users\9\AppData\Local\Temp\gui-publish3\web\assets\fonts\jetbrains-mono-latin-ext.woff2
+C:\Users\9\AppData\Local\Temp\gui-publish3\web\assets\fonts\jetbrains-mono-latin.woff2
+C:\Users\9\AppData\Local\Temp\gui-publish3\web\index.html
+C:\Users\9\AppData\Local\Temp\gui-publish3\web\styles.css
+C:\Users\9\AppData\Local\Temp\gui-publish3\runtimes\win-x64\native\WebView2Loader.dll
+C:\Users\9\AppData\Local\Temp\gui-publish3\WebView2Loader.dll
+C:\Users\9\AppData\Local\Temp\gui-publish3\Microsoft.Web.WebView2.Core.xml
+C:\Users\9\AppData\Local\Temp\gui-publish3\Microsoft.Web.WebView2.WinForms.xml
+C:\Users\9\AppData\Local\Temp\gui-publish3\Microsoft.Web.WebView2.Wpf.xml
+C:\Users\9\AppData\Local\Temp\gui-publish3\bewst.me.exe

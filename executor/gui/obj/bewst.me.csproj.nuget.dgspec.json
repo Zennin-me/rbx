@@ -1,23 +1,23 @@
 {
   "format": 1,
   "restore": {
-    "C:\\Users\\Zen\\Documents\\rbx-stuff\\executor\\gui\\bewst.me.csproj": {}
+    "C:\\DEV\\bewst roblox exec\\rbx\\executor\\gui\\bewst.me.csproj": {}
   },
   "projects": {
-    "C:\\Users\\Zen\\Documents\\rbx-stuff\\executor\\gui\\bewst.me.csproj": {
+    "C:\\DEV\\bewst roblox exec\\rbx\\executor\\gui\\bewst.me.csproj": {
       "version": "2.0.0",
       "restore": {
-        "projectUniqueName": "C:\\Users\\Zen\\Documents\\rbx-stuff\\executor\\gui\\bewst.me.csproj",
+        "projectUniqueName": "C:\\DEV\\bewst roblox exec\\rbx\\executor\\gui\\bewst.me.csproj",
         "projectName": "bewst.me",
-        "projectPath": "C:\\Users\\Zen\\Documents\\rbx-stuff\\executor\\gui\\bewst.me.csproj",
-        "packagesPath": "C:\\Users\\Zen\\.nuget\\packages\\",
-        "outputPath": "C:\\Users\\Zen\\Documents\\rbx-stuff\\executor\\gui\\obj\\",
+        "projectPath": "C:\\DEV\\bewst roblox exec\\rbx\\executor\\gui\\bewst.me.csproj",
+        "packagesPath": "C:\\Users\\9\\.nuget\\packages\\",
+        "outputPath": "C:\\DEV\\bewst roblox exec\\rbx\\executor\\gui\\obj\\",
         "projectStyle": "PackageReference",
         "fallbackFolders": [
           "C:\\Program Files (x86)\\Microsoft Visual Studio\\Shared\\NuGetPackages"
         ],
         "configFilePaths": [
-          "C:\\Users\\Zen\\AppData\\Roaming\\NuGet\\NuGet.Config",
+          "C:\\Users\\9\\AppData\\Roaming\\NuGet\\NuGet.Config",
           "C:\\Program Files (x86)\\NuGet\\Config\\Microsoft.VisualStudio.FallbackLocation.config",
           "C:\\Program Files (x86)\\NuGet\\Config\\Microsoft.VisualStudio.Offline.config"
         ],
@@ -45,7 +45,7 @@
           "auditLevel": "low",
           "auditMode": "all"
         },
-        "SdkAnalysisLevel": "11.0.100"
+        "SdkAnalysisLevel": "10.0.400"
       },
       "frameworks": {
         "net10.0-windows": {
@@ -96,7 +96,7 @@
               "privateAssets": "none"
             }
           },
-          "runtimeIdentifierGraphPath": "C:\\Program Files\\dotnet\\sdk\\11.0.101/PortableRuntimeIdentifierGraph.json",
+          "runtimeIdentifierGraphPath": "C:\\Users\\9\\AppData\\Local\\dotnet10\\sdk\\10.0.405/PortableRuntimeIdentifierGraph.json",
           "packagesToPrune": {
             "Microsoft.CSharp": "(,4.7.32767]",
             "Microsoft.VisualBasic": "(,10.4.32767]",

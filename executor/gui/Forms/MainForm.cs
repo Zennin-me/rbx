@@ -57,7 +57,7 @@ public sealed class MainForm : Form
 
     public MainForm()
     {
-        string executorDir = ResolveExecutorDir();
+        string executorDir = ExecutorLocator.ResolveExecutorDir();
         _bridge = new AppBridge(this, Path.Combine(executorDir, "rbx-exec.exe"));
         InitializeWindow();
         _web.Dock = DockStyle.Fill;
@@ -151,73 +151,13 @@ public sealed class MainForm : Form
         SetStyle(ControlStyles.ResizeRedraw, true);
     }
 
-    private static string ResolveExecutorDir()
-    {
-        var candidates = new List<string>();
-        void AddAncestors(string start)
-        {
-            try
-            {
-                var dir = new DirectoryInfo(start);
-                for (int i = 0; i < 7 && dir != null; i++, dir = dir.Parent)
-                {
-                    candidates.Add(Path.Combine(dir.FullName, "rbx-exec.exe"));
-                    candidates.Add(Path.Combine(dir.FullName, "bin", "rbx-exec.exe"));
-                    candidates.Add(Path.Combine(dir.FullName, "executor", "bin", "rbx-exec.exe"));
-                }
-            }
-            catch { }
-        }
-        AddAncestors(AppContext.BaseDirectory);
-        AddAncestors(Environment.CurrentDirectory);
-        foreach (string candidate in candidates)
-        {
-            try
-            {
-                if (File.Exists(candidate)) return Path.GetDirectoryName(Path.GetFullPath(candidate))!;
-            }
-            catch { }
-        }
-        return AppContext.BaseDirectory;
-    }
-
-    private static string? ResolveWebDir()
-    {
-        var candidates = new List<string>();
-        void AddAncestors(string start)
-        {
-            try
-            {
-                var dir = new DirectoryInfo(start);
-                for (int i = 0; i < 7 && dir != null; i++, dir = dir.Parent)
-                {
-                    candidates.Add(Path.Combine(dir.FullName, "web"));
-                    candidates.Add(Path.Combine(dir.FullName, "gui", "web"));
-                    candidates.Add(Path.Combine(dir.FullName, "executor", "gui", "web"));
-                }
-            }
-            catch { }
-        }
-        AddAncestors(AppContext.BaseDirectory);
-        AddAncestors(Environment.CurrentDirectory);
-        foreach (string candidate in candidates)
-        {
-            try
-            {
-                if (File.Exists(Path.Combine(candidate, "index.html"))) return Path.GetFullPath(candidate);
-            }
-            catch { }
-        }
-        return null;
-    }
-
     private async Task InitializeWebAsync()
     {
         if (_webInitializing || _webReady) return;
         _webInitializing = true;
         try
         {
-            string webDir = ResolveWebDir()
+            string webDir = ExecutorLocator.ResolveWebDir()
                 ?? throw new DirectoryNotFoundException("UI assets folder (web/index.html) was not found. Re-run bootstrap.ps1 or rebuild the GUI.");
             string userData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "bewst.me", "webview");
             Directory.CreateDirectory(userData);

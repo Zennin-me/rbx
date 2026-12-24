@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 #include "../dll/roblox/config.hpp"
+#include "auth_cli.hpp"
 #include "injector.hpp"
 #include "ipc.hpp"
 #include "violation_bridge.hpp"
@@ -26,6 +27,8 @@ static int PrintUsage() {
            "  rbx-exec exec <file|-> [-e <code>] [--place <id>] [--pid <pid>]   execute a script\n"
            "  rbx-exec eval <code|-> [--place <id>] [--pid <pid>]             evaluate code and print the result\n"
            "  rbx-exec queue <file> [--pid <pid>]           queue a script for the next teleport (TP handler)\n"
+           "  rbx-exec auth <status|begin|poll|redeem|premium|login|logout>\n"
+           "                                                licence gate (begin/poll/redeem are the GUI's JSON API)\n"
            "  rbx-exec violations [check|watch|selftest] [--json] ...         run the violation-reader\n",
            Target::kRobloxVersion, Target::kVersion);
     return 1;
@@ -34,6 +37,17 @@ static int PrintUsage() {
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) return PrintUsage();
     std::wstring cmd = argv[1];
+    if (cmd == L"auth") return auth_cli::Run(argc, argv);
+
+    // The gate runs before anything that touches the client, the injected
+    // runtime or Roblox itself. Process enumeration and usage stay open.
+    const bool unrestricted = cmd == L"processes" || cmd == L"list" ||
+        cmd == L"help" || cmd == L"-h" || cmd == L"--help";
+    if (!unrestricted && !auth_cli::ensure_authorized()) {
+        fprintf(stderr, "[-] licence check failed - run 'rbx-exec auth login'\n");
+        return 4;
+    }
+
     if (cmd == L"violations" || cmd == L"violation") return RunViolationReader(argc, argv);
 
     DWORD reqPid = 0;
@@ -72,6 +86,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (cmd == L"inject" || cmd == L"attach") {
         bool noLaunch = attachOnly || cmd == L"attach" || reqPid != 0 || !processName.empty();
+        if (!auth_cli::consume_launch()) return 4;
         DWORD pid = EnsureExecutor(reqPid, place, !noLaunch, false, processName);
         if (!pid) return 2;
         printf("executor_attached pid=%lu\n", pid);
@@ -98,6 +113,7 @@ int wmain(int argc, wchar_t** argv) {
             if (fileOrCode.empty()) { printf("[-] missing script\n"); return 1; }
             if (!readAll(fileOrCode, src)) { printf("[-] cannot read %ls\n", fileOrCode.c_str()); return 1; }
         }
+        if (!auth_cli::consume_launch()) return 4;
         DWORD pid = EnsureExecutor(reqPid, place, true, false, processName);
         if (!pid) return 2;
         HANDLE p = ConnectPipe(pid, 5000);

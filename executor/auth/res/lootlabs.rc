@@ -1,0 +1,4 @@
+#include <windows.h>
+
+// LootLabs locker link + claim/redeem API base, read by LicenseGate::ReadConfig.
+103 RCDATA "lootlabs.txt"
