@@ -51,6 +51,12 @@ struct OpRewriteCounts {
     int fieldSets = 0;
 };
 
+// VM2-encoded pointer target for user-chunk Proto capabilities. Engine
+// security filtering (e.g. DataModel:GetObjects, PluginSecurity members)
+// consults the closure's Proto capability mask; executor-loaded chunks must
+// carry the full executor mask.
+uint64_t g_userChunkCapsMask = R::FullCapabilities;
+
 int RevInternalOp[256];
 bool RevInternalOpInit = false;
 
@@ -77,6 +83,8 @@ void RewriteProtoTree(uint64_t proto, OpRewriteCounts& counts, int depth) {
     if (proto < 0x10000 || depth > 48) return;
     counts.protos++;
     __try {
+        uint64_t capsField = proto + 0x70;
+        wr64(capsField, capsField - (uint64_t)&g_userChunkCapsMask);
         uint64_t code = rd64(proto + 0x50);
         uint32_t nwords = rd32(proto + 0xB0);
         if (code > 0x10000 && nwords > 0 && nwords < 0x4000000u) {

@@ -327,7 +327,48 @@ do
         error(res, 0)
     end
     __ns_set_helper("get_service_method", getServiceMethod)
+    local function normalizeObjectUrl(value)
+        if type(value) == "number" then
+            return string.format("rbxassetid://%d", value)
+        elseif type(value) == "string" then
+            if string.match(value, "^%d+$") then
+                return "rbxassetid://" .. value
+            end
+            return value
+        end
+        error("GetObjects expects an asset id or URL string", 2)
+    end
+    local function loadObjects(value)
+        local url = normalizeObjectUrl(value)
+        local svc = realGame:GetService("InsertService")
+        local success, result = pcall(function() return svc:LoadLocalAsset(url) end)
+        if not success then error(result, 2) end
+        if type(result) == "string" then error(result, 2) end
+        if result == nil then return {} end
+        return { result }
+    end
+    local function getObjectsImpl(a, b)
+        local value = a
+        if b ~= nil and (a == realGame or typeof(a) == "Instance") then value = b end
+        return loadObjects(value)
+    end
+    local function getObjectsListImpl(self, urls)
+        if type(urls) ~= "table" then error("GetObjectsList expects an array of URLs", 2) end
+        local out = {}
+        for i = 1, #urls do out[i] = loadObjects(urls[i]) end
+        return out
+    end
+    __ns_set_helper("get_objects_impl", getObjectsImpl)
+    __ns_set_helper("get_objects_list_impl", getObjectsListImpl)
+    getobjects = function(value) return loadObjects(value) end
+    get_objects = getobjects
+    GetObjects = getObjectsImpl
     local function dispatchNamecallDefault(self, method, ...)
+        if method == "GetObjects" or method == "GetObjectsAsync" or method == "GetObjectsAllOrNone" then
+            return getObjectsImpl(self, ...)
+        elseif method == "GetObjectsList" then
+            return getObjectsListImpl(self, ...)
+        end
         if self == realGame then
             if method == "HttpGet" or method == "HttpGetAsync" then
                 return nsHttpGet(self, ...)
@@ -373,6 +414,9 @@ do
         return dispatchNamecallDefault(self, method, ...)
     end
     local function instanceIndex(self, key)
+        if key == "GetObjects" or key == "GetObjectsAsync" or key == "GetObjectsAllOrNone" then
+            return getObjectsImpl
+        end
         if self == realGame then
             if key == "HttpGet" or key == "HttpGetAsync" then
                 return nsHttpGet

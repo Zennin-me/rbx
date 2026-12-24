@@ -465,7 +465,13 @@ client to exit before injection. The default remains the known-good
   `fireclickdetector` use instance proxies created through the executor's
   `Instance.new` bridge (BindableEvent/BindableFunction/ClickDetector);
   `getcustomasset` returns an `rbxasset://` workspace path; `setfpscap` stores
-  the value only. `getscriptbytecode` decodes the client's RSB1/zstd container,
+  the value only. `getobjects` / `GetObjects` and `game:GetObjects`,
+  `game.GetObjects`, `game:GetObjectsAsync` load client assets through
+  `InsertService:LoadLocalAsset` and return the usual one-element instance
+  array, since this build omits the capability-gated DataModel member.
+  Executor-loaded chunks also have their Proto capability mask set to the full
+  executor mask during opcode rewriting. `getscriptbytecode` decodes the
+  client's RSB1/zstd container,
   and `getscriptclosure` loads that bytecode with a script environment.
 * **Test-environment notes:** the 0.751 client omits
   `CoreGui.RobloxGui.Modules.Common.Constants`; the runtime supplies a

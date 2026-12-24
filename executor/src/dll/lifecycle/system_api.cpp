@@ -552,6 +552,20 @@ int __fastcall fn_ns_instance_index(void* Lv) {
             PushTV(g_httpPostClosure);
             return 1;
         }
+        if (ks == "GetObjects" || ks == "GetObjectsAsync" || ks == "GetObjectsAllOrNone") {
+            uint64_t h = FindHelperClosure("get_objects_impl");
+            if (h) {
+                PushTV(tvObj(h, TT_FUNCTION));
+                return 1;
+            }
+        }
+        if (ks == "GetObjectsList") {
+            uint64_t h = FindHelperClosure("get_objects_list_impl");
+            if (h) {
+                PushTV(tvObj(h, TT_FUNCTION));
+                return 1;
+            }
+        }
     }
     if (keyIsString && ks == "GetUserAgent" && InstanceClassIs(self, "HttpService")) {
         uint64_t h = FindHelperClosure("get_user_agent");
