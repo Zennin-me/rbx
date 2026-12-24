@@ -172,7 +172,7 @@ button { color: inherit; }
   grid-template-columns: max-content 1fr max-content;
   align-items: center;
   gap: 12px;
-  padding: 0 9px 0 14px;
+  padding: 0 9px 0 16px;
   background: rgba(11, 11, 14, 0.72);
   backdrop-filter: blur(24px) saturate(130%);
   -webkit-backdrop-filter: blur(24px) saturate(130%);
@@ -188,17 +188,8 @@ button { color: inherit; }
   gap: 8px;
   height: 100%;
   min-width: 0;
+  padding-right: 2px;
   cursor: default;
-}
-.brand-glyph {
-  width: 22px;
-  height: 22px;
-  fill: none;
-  stroke: var(--accent);
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  flex: none;
 }
 .brand-name {
   font-size: 15.5px;
@@ -377,7 +368,7 @@ button { color: inherit; }
   align-items: flex-end;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 8px;
+  margin-bottom: 10px;
   flex: none;
 }
 .page-head h1 {
@@ -494,11 +485,12 @@ button { color: inherit; }
   display: flex;
   flex-direction: column;
   min-height: 0;
-  border-radius: 0;
-  background: rgba(10, 10, 13, 0.34);
-  border: 0;
-  border-right: 1px solid var(--line);
-  box-shadow: none;
+  border-radius: 10px;
+  background: rgba(10, 10, 13, 0.38);
+  border: 1px solid var(--line);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+  padding: 6px 8px 8px;
   backdrop-filter: blur(20px) saturate(120%);
   -webkit-backdrop-filter: blur(20px) saturate(120%);
 }
@@ -506,7 +498,7 @@ button { color: inherit; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 4px 6px 4px 2px;
+  padding: 2px 1px 6px 3px;
   flex: none;
 }
 .panel-title {
@@ -519,7 +511,7 @@ button { color: inherit; }
 .files-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: 2px 8px 8px 0;
+  padding: 0 2px 0 0;
   display: flex;
   flex-direction: column;
   gap: 1px;

@@ -382,9 +382,13 @@
     const on = !!enabled;
     const btn = $('#navViolations');
     if (btn) btn.hidden = !on;
+    // The executor log viewer is a build-time tool, not part of the shipped
+    // loader UI, so it stays behind the same switch as the Violations tab.
+    const logBtn = $('#navLogs');
+    if (logBtn) logBtn.hidden = !on;
     const toggle = $('#devToggle');
     if (toggle) toggle.checked = on;
-    if (!on && state.page === 'violations') {
+    if (!on && (state.page === 'violations' || state.page === 'logs')) {
       showPage('editor');
     } else {
       updateNavIndicator();
@@ -2747,6 +2751,7 @@
 
   function showPage(page) {
     if (page === 'violations' && !state.config.devMode) page = 'editor';
+    if (page === 'logs' && !state.config.devMode) page = 'editor';
     if (!document.querySelector(`.page[data-page="${page}"]`)) return;
     const previous = state.page;
     const from = PAGE_ORDER.indexOf(previous);
@@ -2927,7 +2932,7 @@
       state.config.devMode = e.target.checked;
       applyDevMode(state.config.devMode);
       queuePersistAppearance();
-      toast(state.config.devMode ? 'Developer mode enabled — Violations tab shown' : 'Developer mode disabled', 'info');
+      toast(state.config.devMode ? 'Developer mode enabled — Violations and Logs tabs shown' : 'Developer mode disabled', 'info');
     });
     $('#refreshVersionsBtn').addEventListener('click', () => {
       spinOnce($('#refreshVersionsBtn'));

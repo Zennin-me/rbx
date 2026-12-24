@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <title>bewst.me</title>
-<link rel="stylesheet" href="styles.css?v=19">
+<link rel="stylesheet" href="styles.css?v=20">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true">
@@ -47,7 +47,6 @@
 
   <header class="topbar" id="topbar">
     <div class="brand" title="Drag to move">
-      <svg class="brand-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.2 5.2v13.6h4.3a4.1 4.1 0 0 0 0-8.2H8.2"/><circle cx="18.1" cy="16.1" r="1.45"/></svg>
       <div class="brand-name">bewst<span>.me</span></div>
     </div>
     <nav class="nav-tabs" id="nav" aria-label="Primary">
@@ -55,7 +54,7 @@
       <button class="nav-item active" data-page="editor">Editor</button>
       <button class="nav-item" data-page="hub">Hub</button>
       <button class="nav-item" id="navViolations" data-page="violations" hidden>Violations</button>
-      <button class="nav-item" data-page="logs">Logs</button>
+      <button class="nav-item" id="navLogs" data-page="logs" hidden>Logs</button>
     </nav>
     <div class="top-actions">
       <button class="status-pill" id="statusPill" title="Refresh attach status"><span class="status-dot" id="statusDot"></span><span id="statusText">Not connected</span></button>
@@ -72,12 +71,11 @@
   <div id="topProgress"></div>
 
   <main id="pages">
-    <!-- ============================ Script Editor ============================ -->
+    <!-- ============================ Editor ============================ -->
     <section class="page active" id="page-editor" data-page="editor">
       <div class="page-head">
         <div>
-          <h1>Script Editor</h1>
-          <p class="sub">Edit and run Luau · Workspace and AutoExec files</p>
+          <h1>Editor</h1>
         </div>
         <div class="head-actions">
           <div class="search-box"><svg class="ic"><use href="#i-search"/></svg><input id="fileSearch" placeholder="Filter files..." autocomplete="off" spellcheck="false"></div>
@@ -141,7 +139,6 @@
       <div class="page-head hub-head">
         <div>
           <h1>Script Hub</h1>
-          <p class="sub">Live script library from ScriptBlox — search, inspect, load into the editor, or execute in one click.</p>
         </div>
         <div class="head-actions">
           <div class="search-box hub-search"><svg class="ic"><use href="#i-search"/></svg><input id="hubSearchInput" placeholder="Search ScriptBlox..." aria-label="Search ScriptBlox" title="Search ScriptBlox (Ctrl+K)" autocomplete="off" spellcheck="false"></div>
@@ -337,7 +334,7 @@
           <div class="dev-row">
             <div class="dev-info">
               <span class="dev-title">Developer mode</span>
-              <span class="dev-sub">Show the Violations tab</span>
+              <span class="dev-sub">Show the Violations and Logs tabs</span>
             </div>
             <label class="toggle-row"><input type="checkbox" id="devToggle" aria-label="Developer mode"><span class="switch-ui"></span></label>
           </div>
@@ -427,6 +424,6 @@
 
 <div id="toasts"></div>
 </div>
-<script src="app.js?v=19"></script>
+<script src="app.js?v=20"></script>
 </body>
 </html>
