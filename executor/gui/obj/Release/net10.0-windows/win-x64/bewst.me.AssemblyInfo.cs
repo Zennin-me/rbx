@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("bewst.me")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Release")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("2.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("2.0.0+275aaf45d6745a9a18253c12a95daa79011251b3")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("2.0.0+c3030114cc4628311ce785f6da7526826a425598")]
 [assembly: System.Reflection.AssemblyProductAttribute("bewst.me")]
 [assembly: System.Reflection.AssemblyTitleAttribute("bewst.me")]
 [assembly: System.Reflection.AssemblyVersionAttribute("2.0.0.0")]

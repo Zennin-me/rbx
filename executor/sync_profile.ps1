@@ -29,7 +29,14 @@ function Get-InstalledVersions {
     if (-not (Test-Path $vroot)) { return @() }
     Get-ChildItem $vroot -Directory |
         Where-Object { Test-Path (Join-Path $_.FullName "RobloxPlayerBeta.exe") } |
-        Sort-Object LastWriteTime -Descending |
+        ForEach-Object {
+            $exe = Join-Path $_.FullName "RobloxPlayerBeta.exe"
+            $raw = "0.0.0.0"
+            try { $raw = (Get-Item $exe).VersionInfo.FileVersionRaw.ToString() } catch {}
+            try { [pscustomobject]@{ Name = $_.Name; Version = [version]$raw; Stamp = $_.LastWriteTime } }
+            catch { [pscustomobject]@{ Name = $_.Name; Version = [version]"0.0.0.0"; Stamp = $_.LastWriteTime } }
+        } |
+        Sort-Object @{ Expression = "Version"; Descending = $true }, @{ Expression = "Stamp"; Descending = $true } |
         ForEach-Object { $_.Name }
 }
 function Invoke-DumperFor([string]$ver) {

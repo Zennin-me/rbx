@@ -2,6 +2,6 @@
 
 internal static class GeneratedProfile
 {
-    public const string RobloxVersion = "0.751.0.7511594";
-    public const string FolderVersion = "version-43c2aca1168645f1";
+    public const string RobloxVersion = "0.751.0.7511602";
+    public const string FolderVersion = "version-c1f9d027352b4852";
 }

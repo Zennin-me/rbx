@@ -1,7 +1,7 @@
-#include "offset_scanner.hpp"
+﻿#include "offset_scanner.hpp"
 
 #include "core/disasm.hpp"
-#include "signature_data.hpp"
+#include "self_discovery.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -60,6 +60,23 @@ u32 read_u32(const u8* p) {
 }
 
 bool canonical_ptr(u64 p) { return p >= 0x10000ULL && p < 0x7FFFFFFFFFFFULL; }
+
+std::vector<u32> find_exact_bytes(const FlatImage& img, const SectionInfo* sec,
+                                  const std::vector<u8>& pat, size_t max_hits = 8) {
+    std::vector<u32> hits;
+    if (!sec || pat.empty()) return hits;
+    const u64 lo = sec->va;
+    const u64 hi = std::min<u64>(static_cast<u64>(sec->va) + sec->vsize, img.bytes.size());
+    if (lo >= hi || hi - lo < pat.size()) return hits;
+    for (u64 p = lo; p + pat.size() <= hi; ++p) {
+        if (img.bytes[static_cast<size_t>(p)] != pat[0]) continue;
+        if (std::memcmp(img.bytes.data() + p, pat.data(), pat.size()) == 0) {
+            hits.push_back(static_cast<u32>(p));
+            if (hits.size() >= max_hits) break;
+        }
+    }
+    return hits;
+}
 
 // ---------------------------------------------------------------------------
 // Layout schema defaults (stable structure/ABI offsets). Runtime detectors
@@ -331,42 +348,13 @@ void prefill_layout_schema(OffsetsResult& o, u32 timestamp) {
     S("Guards.VmStateRegB", 12);
     S("Guards.VmPcRegB", 15);
     S("Guards.ResumeCmpSize", 7);
-}
 
-// ---------------------------------------------------------------------------
-// Signature scanning
-// ---------------------------------------------------------------------------
-void resolve_signatures(const FlatImage& img, OffsetsResult& out) {
-    const SectionInfo* text = img.section(".text");
-    if (!text) return;
-
-    std::unordered_map<std::string, std::vector<u32>> cache;
-    auto scan_cached = [&](const std::string& pattern_hex) -> const std::vector<u32>& {
-        auto it = cache.find(pattern_hex);
-        if (it != cache.end()) return it->second;
-        const Pattern p = Pattern::parse(pattern_hex);
-        auto hits = scan_section(img, text, p, 8);
-        return cache.emplace(pattern_hex, std::move(hits)).first->second;
-    };
-
-    for (const auto& sig : kSignatures) {
-        const std::string pattern = sig.pattern;
-        const auto& hits = scan_cached(pattern);
-        if (hits.size() == 1) {
-            out.set(K(sig.ns, sig.name), hits[0], "signature");
-        }
-    }
-
-    // Pair of mouse-click dispatch functions share a long prologue (they differ only later).
-    {
-        const auto& hits = scan_cached(kFireMousePairPattern);
-        if (hits.size() == 2) {
-            u32 lo = std::min(hits[0], hits[1]);
-            u32 hi = std::max(hits[0], hits[1]);
-            out.set("Flags.FireMouseClick", lo, "signature-pair");
-            out.set("Flags.FireRightMouseClick", hi, "signature-pair");
-        }
-    }
+    // RemoteEvent dispatch layout (stable ABI offsets used by signals_api).
+    S("Requested.RemoteEventOwningInstance", 0x18);
+    S("Requested.RemoteEventSignature", 0x60);
+    S("Requested.RemoteEventSignatureStride", 0x70);
+    S("Requested.RemoteEventSignatureTypeOffset", 0x8);
+    S("Requested.RaiseEventVftSlot", 0x18);
 }
 
 // ---------------------------------------------------------------------------
@@ -657,32 +645,44 @@ void detect_luau_and_guards(const FlatImage& img, OffsetsResult& out) {
     // --- VM default-case trap blocks: three consecutive `mov ecx,0x25; int 0x29` followed by
     //     the common error-call sequence `mov r8,[r14]; lea rdx,[r13+0x10]`.
     {
-        const Pattern trap = Pattern::parse(
-            "B9 25 00 00 00 CD 29 B9 25 00 00 00 CD 29 B9 25 00 00 00 CD 29 4D 8B 06");
-        const auto hits = scan_section(img, text, trap, 8);
+        // Three consecutive `mov ecx,0x25; int 0x29` traps followed by mov r8,[r14].
+        static const u8 trap_seq[] = {
+            0xB9, 0x25, 0x00, 0x00, 0x00, 0xCD, 0x29,
+            0xB9, 0x25, 0x00, 0x00, 0x00, 0xCD, 0x29,
+            0xB9, 0x25, 0x00, 0x00, 0x00, 0xCD, 0x29,
+            0x4D, 0x8B, 0x06};
+        const auto hits = find_exact_bytes(img, text, std::vector<u8>(trap_seq, trap_seq + sizeof(trap_seq)), 8);
         std::vector<u32> sites;
         for (u32 h : hits) sites.push_back(h + 14);  // third trap begins after two 7-byte traps
         std::sort(sites.begin(), sites.end());
         if (sites.size() >= 2) {
-            out.set("Guards.VmDefaultCaseB", sites.front(), "pattern");
-            out.set("Guards.VmDefaultCaseA", sites.back(), "pattern");
-            u8 bytes[9]{};
-            std::memcpy(bytes, img.bytes.data() + sites.back(), 9);
-            // Store the trap opcode bytes; the emitter prints VmDefaultCaseBytes manually.
-            (void)bytes;
+            out.set("Guards.VmDefaultCaseB", sites.front(), "semantic-trap");
+            out.set("Guards.VmDefaultCaseA", sites.back(), "semantic-trap");
         }
     }
 
     // --- luaM free-block guard: unique prologue of freeblock(); frame size + fault instruction.
     {
-        const Pattern p = Pattern::parse(
-            "48 83 EC ?? 4C 8B 51 20 49 83 E8 08 44 8B CA 4C 8B D9 49 8B 10");
-        const auto hits = scan_section(img, text, p, 4);
+        // sub rsp, <frame>; mov r10,[rcx+0x20]; sub r8,8; mov r9d,edx;
+        // mov r11,rcx; mov rdx,[r10]
+        static const u8 suffix[] = {0x4C, 0x8B, 0x51, 0x20, 0x49, 0x83, 0xE8, 0x08,
+                                    0x44, 0x8B, 0xCA, 0x4C, 0x8B, 0xD9, 0x49, 0x8B, 0x10};
+        std::vector<u32> hits;
+        const u64 t0 = text->va;
+        const u64 t1 = std::min<u64>(static_cast<u64>(text->va) + text->vsize, img.bytes.size());
+        for (u64 p = t0; p + 4 + sizeof(suffix) <= t1; ++p) {
+            if (img.bytes[p] != 0x48 || img.bytes[p + 1] != 0x83 || img.bytes[p + 2] != 0xEC)
+                continue;
+            if (std::memcmp(img.bytes.data() + p + 4, suffix, sizeof(suffix)) == 0) {
+                hits.push_back(static_cast<u32>(p));
+                if (hits.size() >= 4) break;
+            }
+        }
         if (hits.size() == 1) {
             const u32 fn = hits[0];
             const u32 frame = img.bytes[fn + 3];
-            out.set("Guards.FreeBlockFrame", frame, "pattern");
-            out.set("Guards.FreeBlockFault", fn + 0x12, "pattern");
+            out.set("Guards.FreeBlockFrame", frame, "semantic-prologue");
+            out.set("Guards.FreeBlockFault", fn + 0x12, "semantic-prologue");
         }
     }
 
@@ -707,19 +707,26 @@ void detect_luau_and_guards(const FlatImage& img, OffsetsResult& out) {
             }
         }
         if (site == 0) {
-            const Pattern p = Pattern::parse(
-                "80 B8 ?? 00 00 00 00 0F 85 ?? ?? ?? ?? 49 69 12");
-            const auto hits = scan_section(img, text, p, 4);
-            if (hits.size() >= 1) site = hits[0];
+            // cmp byte ptr [rax+disp32], 0; jne rel32; imul r10, qword ptr [r10]
+            const u64 t0 = text->va;
+            const u64 t1 = std::min<u64>(static_cast<u64>(text->va) + text->vsize, img.bytes.size());
+            for (u64 p = t0; p + 17 <= t1; ++p) {
+                const u8* b = img.bytes.data() + p;
+                if (b[0] == 0x80 && b[1] == 0xB8 && b[6] == 0x00 && b[7] == 0x0F &&
+                    b[8] == 0x85 && b[13] == 0x49 && b[14] == 0x69 && b[15] == 0x12) {
+                    site = static_cast<u32>(p);
+                    break;
+                }
+            }
         }
         if (site) {
             int32_t rel = 0;
             std::memcpy(&rel, img.bytes.data() + site + 9, 4);
             const u32 skip = static_cast<u32>(static_cast<int64_t>(site) + 13 + rel);
-            out.set("Guards.ResumeSite", site, "pattern");
-            out.set("Guards.ResumeContinue", site + 7, "pattern");
-            out.set("Guards.ResumeSkip", skip, "pattern");
-            out.set("Guards.ResumeCmpSize", 7, "pattern");
+            out.set("Guards.ResumeSite", site, "semantic-guard");
+            out.set("Guards.ResumeContinue", site + 7, "semantic-guard");
+            out.set("Guards.ResumeSkip", skip, "semantic-guard");
+            out.set("Guards.ResumeCmpSize", 7, "semantic-guard");
         }
     }
 }
@@ -1002,7 +1009,7 @@ bool is_datamodel_vtable(const RttiDatabase& rtti, u32 vt_rva) {
 
 bool find_fake_datamodel(Process& proc, const RttiDatabase& rtti, const ModuleInfo& exe,
                          LiveDataSection& live, const TaskSchedulerInfo& ts,
-                         FakeDataModelInfo& out) {
+                         FakeDataModelInfo& out, u32 preferred_global = 0) {
     if (!ts.found) return false;
 
     // RenderJob points at a base subobject of the FakeDataModel allocation at +0x38.
@@ -1049,10 +1056,14 @@ bool find_fake_datamodel(Process& proc, const RttiDatabase& rtti, const ModuleIn
         }
     }
     if (candidates.empty()) return false;
-    std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
-        if (a.paired != b.paired) return a.paired > b.paired;  // paired first
-        return a.global_rva < b.global_rva;
-    });
+    std::sort(candidates.begin(), candidates.end(),
+              [preferred_global](const Candidate& a, const Candidate& b) {
+                  const bool ap = preferred_global && a.global_rva == preferred_global;
+                  const bool bp = preferred_global && b.global_rva == preferred_global;
+                  if (ap != bp) return ap > bp;  // static guard global wins
+                  if (a.paired != b.paired) return a.paired > b.paired;
+                  return a.global_rva < b.global_rva;
+              });
     const Candidate& best = candidates.front();
     out.found = true;
     out.global_rva = best.global_rva;
@@ -1132,26 +1143,37 @@ void detect_data_tables(const FlatImage& img, OffsetsResult& out) {
     const u8* base = img.bytes.data() + begin;
     const size_t len = static_cast<size_t>(end - begin);
 
+    (void)base;
+    (void)len;
     // Allocator size-class table (SizeOfClass): 8,16,24,32,40,48,56,64 as u32.
     {
-        const Pattern p = Pattern::parse(
-            "08 00 00 00 10 00 00 00 18 00 00 00 20 00 00 00 28 00 00 00 30 00 00 00 38 00 00 00 40 00 00 00");
-        const auto hits = scan_pattern(base, len, static_cast<u32>(begin), p, 8);
-        if (hits.size() >= 1) out.set("Memory.SizeOfClass", hits[0], "data-pattern");
+        std::vector<u8> bytes;
+        for (u32 v = 8; v <= 64; v += 8) {
+            const u32 w = v;
+            const u8* p = reinterpret_cast<const u8*>(&w);
+            bytes.insert(bytes.end(), p, p + 4);
+        }
+        const auto hits = find_exact_bytes(img, data, bytes, 8);
+        if (!hits.empty()) out.set("Memory.SizeOfClass", hits[0], "data-layout");
     }
-    // Size-class map (ClassForSize): 0,0,0,1,1,1,1,1,1,1,2... byte sequence.
+    // Size-class map (ClassForSize): 0 x9, 1 x8, 2 x8...
     {
-        const Pattern p = Pattern::parse(
-            "00 00 00 00 00 00 00 00 00 01 01 01 01 01 01 01 01 02 02 02 02 02 02 02 02");
-        const auto hits = scan_pattern(base, len, static_cast<u32>(begin), p, 8);
-        if (hits.size() >= 1) out.set("Memory.ClassForSize", hits[0], "data-pattern");
+        std::vector<u8> bytes(9, 0);
+        for (int k = 0; k < 8; ++k) bytes.push_back(1);
+        for (int k = 0; k < 8; ++k) bytes.push_back(2);
+        const auto hits = find_exact_bytes(img, data, bytes, 8);
+        if (!hits.empty()) out.set("Memory.ClassForSize", hits[0], "data-layout");
     }
     // Signal tag storage (u32 tag table: 0x39,0x27,0x2A,0x20,0x2C,0x29).
     {
-        const Pattern p = Pattern::parse(
-            "39 00 00 00 27 00 00 00 2A 00 00 00 20 00 00 00 2C 00 00 00 29 00 00 00");
-        const auto hits = scan_pattern(base, len, static_cast<u32>(begin), p, 8);
-        if (hits.size() >= 1) out.set("Requested.SignalTagStorage", hits[0], "data-pattern");
+        static const u32 tags[] = {0x39, 0x27, 0x2A, 0x20, 0x2C, 0x29};
+        std::vector<u8> bytes;
+        for (u32 t : tags) {
+            const u8* p = reinterpret_cast<const u8*>(&t);
+            bytes.insert(bytes.end(), p, p + 4);
+        }
+        const auto hits = find_exact_bytes(img, data, bytes, 8);
+        if (!hits.empty()) out.set("Requested.SignalTagStorage", hits[0], "data-layout");
     }
 
     // UseRbxTransportClient: a named flag entry { value, char* name, name_len } in .data whose
@@ -1230,7 +1252,7 @@ OffsetsResult scan_offsets(const OffsetScanContext& ctx) {
         rtti = &local_rtti;
     }
 
-    resolve_signatures(img, out);
+    detect_structural_offsets(img, out);
     detect_print_offset(img, out);
     detect_identity_pointer(img, out);
     if (out.has("Misc.Print")) out.set("Misc.Printf", out.value("Misc.Print"), "alias");
@@ -1243,6 +1265,7 @@ OffsetsResult scan_offsets(const OffsetScanContext& ctx) {
     detect_raknet_tables(img, *rtti, out);
     detect_method_anchor_tables(img, out);
     detect_luau_and_guards(img, out);
+    detect_structural_followups(img, out);
     detect_data_tables(img, out);
     detect_executor_extras(img, out);
 
@@ -1362,7 +1385,11 @@ OffsetsResult scan_offsets(const OffsetScanContext& ctx) {
             }
 
             FakeDataModelInfo fdm;
-            if (live.ok && find_fake_datamodel(*ctx.proc, *rtti, exe, live, ts, fdm)) {
+            const u32 preferred_fdm = out.has("Misc.FakeDatamodelPOINTER")
+                                          ? static_cast<u32>(out.value("Misc.FakeDatamodelPOINTER"))
+                                          : 0;
+            if (live.ok && find_fake_datamodel(*ctx.proc, *rtti, exe, live, ts, fdm,
+                                               preferred_fdm)) {
                 out.set("Misc.FakeDatamodelPOINTER", fdm.global_rva, "live-probe");
                 out.set("Misc.DataModel", fdm.data_model_off, "live-probe");
                 out.set("Instance.ClassDescriptor", fdm.class_descriptor_off, "live-probe");

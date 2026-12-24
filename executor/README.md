@@ -3,9 +3,9 @@
 External injector, injected Lua runtime, IPC CLI (`rbx-exec.exe`), C# WinForms
 + WebView2 liquid-glass GUI (`bewst.me.exe`), teleport queue handler, and
 violation-reader integration
-for **Roblox Windows 0.751.0.7511594** (`version-43c2aca1168645f1`) by default,
-with a captured offset/signer profile for the newer **0.751.0.7511602**
-(`version-c1f9d027352b4852`) build.
+for **Roblox Windows 0.751.0.7511602** (`version-c1f9d027352b4852`), the active
+pinned profile. The retired 0.751.0.7511594 (`version-43c2aca1168645f1`) dump
+is kept only as reference history.
 
 All version-specific RVAs, layout constants, capability globals, signer tables
 and the bytecode magic used by the runtime are emitted by `offset-dumper` into
@@ -137,9 +137,13 @@ Close `RobloxPlayerBeta.exe` before rebuilding `executor.dll` if it is injected
   when a new version has no profile yet), copies the generated headers into
   `executor/include/`, and regenerates `gui/GeneratedProfile.g.cs` so the GUI
   and injector display the same pinned target.
-* **Version-43c2aca1168645f1** is currently the active pinned profile because the
-  newer `version-c1f9d027352b4852` Hyperion module still has 10 of 13 patch
-  groups undetected; its offsets/signer profile is dumped and ready separately.
+* **Version-c1f9d027352b4852** is the active pinned profile. The dumper's
+  Hyperion patch scanner is structural/instruction-semantic (function
+  prologues, xrefs, control-flow thunks and trap-guard decoding), with no
+  static wildcard-signature database; its generated profile resolves every
+  required executor field and the checked-in c1 patch table contains all 16
+  groups (221 sites, including the corrected c1 process-scan, DLL-intercept and
+  integrity-guard sites).
 * Full live dump after a client update: run Roblox once (so the decryptor can
   resolve the live client), then run
   `offset-dumper\bin\dumper.exe --out offset-dumper\out` (about 4 minutes for

@@ -1,5 +1,5 @@
 #pragma once
-// Structure layouts for version-43c2aca1168645f1 (rbx-offset-dumper).
+// Structure layouts for version-c1f9d027352b4852 (rbx-offset-dumper).
 // Engine offsets come from the runtime/static detectors; Luau VM layouts were
 // cross-checked against VM call sites in the decrypted client.
 #include <cstdint>

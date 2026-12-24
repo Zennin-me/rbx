@@ -43,7 +43,7 @@ if errorlevel 1 exit /b 11
 echo [build] dumper.exe
 cl /nologo /std:c++20 /MD /O2 /W3 /EHsc /utf-8 /I"src" /I"third_party\capstone\include" /Fo"$objDir\\" ^
   src\main.cpp src\core\pe.cpp src\core\disasm.cpp src\core\rtti.cpp src\core\process.cpp ^
-  src\patch_scanner.cpp src\offset_scanner.cpp src\extra_outputs.cpp ^
+  src\patch_scanner.cpp src\offset_scanner.cpp src\self_discovery.cpp src\extra_outputs.cpp ^
   /link "third_party\capstone\lib\capstone.lib" psapi.lib version.lib /OUT:"$bin\dumper.exe"
 if errorlevel 1 exit /b 12
 

@@ -354,7 +354,64 @@ void detect_identity_pointer(const FlatImage& img, OffsetsResult& out) {
             best_count = count;
         }
     }
-    if (best && best_count >= 3) out.set("Identity.IdentityPointer", best, "xref-histogram");
+
+    // Prefer the global whose descriptor points at the TLS identity-block
+    // initializer (an init function that loads the capability mask with a
+    // movabs and stores it to [rcx+0x28]). The global holds a relocated pointer
+    // to a descriptor in .data; both the runtime and preferred image bases are
+    // 64 KiB aligned, so enumerate descriptor RVAs congruent to the pointer.
+    auto has_identity_init = [&](u64 global_rva) -> bool {
+        if (global_rva + 8 > img.bytes.size()) return false;
+        const u64 v = read_u64_at(img.bytes, static_cast<size_t>(global_rva));
+        if (v < 0x10000) return false;
+        const u64 t0 = text->va;
+        const u64 t1 = static_cast<u64>(text->va) + text->vsize;
+        const u64 limit = std::min<u64>(img.size_of_image ? img.size_of_image : img.bytes.size(),
+                                        img.bytes.size());
+        for (u64 desc_rva = (v & 0xFFFF); desc_rva + 8 <= limit; desc_rva += 0x10000) {
+            const SectionInfo* ds = img.section_containing(static_cast<u32>(desc_rva));
+            if (!ds || ds->name == ".text") continue;
+            const u64 w = read_u64_at(img.bytes, static_cast<size_t>(desc_rva));
+            const u64 init_rva = w - v + desc_rva;
+            if (init_rva < t0 || init_rva >= t1) continue;
+            if (init_rva + 64 > img.bytes.size()) continue;
+            for (u64 q = init_rva; q + 10 <= init_rva + 64; ++q) {
+                if (img.bytes[static_cast<size_t>(q)] != 0x48 ||
+                    img.bytes[static_cast<size_t>(q + 1)] != 0xB8)
+                    continue;
+                const u64 imm = read_u64_at(img.bytes, static_cast<size_t>(q + 2));
+                int ones = 0;
+                for (int bit = 0; bit < 64; ++bit) ones += static_cast<int>((imm >> bit) & 1ULL);
+                if (ones < 24 || (imm & 0xFF) != 0) continue;
+                bool stored = false;
+                for (u64 s = q + 10; s + 4 <= q + 44 && s + 4 <= img.bytes.size(); ++s) {
+                    if (img.bytes[static_cast<size_t>(s)] == 0x48 &&
+                        img.bytes[static_cast<size_t>(s + 1)] == 0x89 &&
+                        img.bytes[static_cast<size_t>(s + 2)] == 0x41 &&
+                        img.bytes[static_cast<size_t>(s + 3)] == 0x28) {
+                        stored = true;
+                        break;
+                    }
+                }
+                if (stored) return true;
+            }
+        }
+        return false;
+    };
+
+    u64 init_best = 0;
+    int init_count = 0;
+    for (const auto& [rva, count] : counts) {
+        if (count < 3 || count <= init_count) continue;
+        if (!has_identity_init(rva)) continue;
+        init_best = rva;
+        init_count = count;
+    }
+    if (init_best) {
+        out.set("Identity.IdentityPointer", init_best, "xref-histogram+identity-init");
+    } else if (best && best_count >= 3) {
+        out.set("Identity.IdentityPointer", best, "xref-histogram");
+    }
 }
 
 void refine_identity_pointer_live(Process& proc, const FlatImage& img, const ModuleInfo& exe,
@@ -470,7 +527,8 @@ bool write_functions_header(const std::string& path, const OffsetsResult& result
     FuncNode root;
     for (const auto& [key, v] : result.fields) {
         if (!v.found) continue;
-        bool is_func = (v.source == "signature" || v.source == "signature-pair" || v.source == "string-xref");
+        bool is_func = (v.source == "signature" || v.source == "signature-pair" || v.source == "string-xref" ||
+                        v.source.rfind("structural", 0) == 0);
         if (key == "Misc.Printf" || key == "Misc.PrintLua" || key == "Misc.GetLuaStateForInstance") is_func = true;
         if (!is_func) continue;
         if (v.value < 0x1000) continue;
@@ -1215,6 +1273,12 @@ bool write_executor_profile_header(const std::string& path, const OffsetsResult&
         {"Requested.DescriptorParameters", "DescriptorParameters", false, true},
         {"Requested.TypeIdOffset", "TypeIdOffset", false, true},
         {"Requested.TypeName", "TypeName", false, true},
+        {"Instance.CastArgs", "CastArgs", false, true},
+        {"Requested.RemoteEventOwningInstance", "RemoteEventOwningInstance", false, true},
+        {"Requested.RemoteEventSignature", "RemoteEventSignature", false, true},
+        {"Requested.RemoteEventSignatureStride", "RemoteEventSignatureStride", false, true},
+        {"Requested.RemoteEventSignatureTypeOffset", "RemoteEventSignatureTypeOffset", false, true},
+        {"Requested.RaiseEventVftSlot", "RaiseEventVftSlot", false, true},
     };
 
     std::vector<std::string> missing;

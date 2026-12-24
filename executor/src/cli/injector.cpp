@@ -7,6 +7,7 @@
 #include <TlHelp32.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <psapi.h>
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -15,6 +16,7 @@
 #include <filesystem>
 
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "psapi.lib")
 
 namespace {
 
@@ -53,6 +55,11 @@ struct WORKER_FACTORY_BASIC_INFORMATION {
     NTSTATUS LastThreadCreationStatus;
 };
 
+bool IsFileBackedView(HANDLE h, uint64_t addr) {
+    wchar_t path[MAX_PATH]{};
+    return GetMappedFileNameW(h, (void*)addr, path, MAX_PATH) != 0;
+}
+
 std::wstring QueryType(HANDLE dup, NtQueryObject_t qo) {
     std::vector<uint8_t> buf(0x10000);
     ULONG len = 0;
@@ -74,6 +81,7 @@ bool BuildStealthPatch(const std::vector<uint8_t>& expected, const uint8_t* orig
         return expected.size() == v.size() && std::equal(expected.begin(), expected.end(), v.begin());
     };
     if (eq({ 0xFF, 0xE0, 0xC3 })) { out = { 0xFF, 0xE0, 0x90 }; return true; }
+    if (eq({ 0xFF, 0xE0 })) { out = { 0xFF, 0xE0 }; return true; }
     if (eq({ 0x90, 0xE9 })) {
         // Original site is a 6-byte near conditional branch. Replace it with a
         // near JMP at the same site to the same target (the branch was forced).
@@ -91,24 +99,34 @@ bool BuildStealthPatch(const std::vector<uint8_t>& expected, const uint8_t* orig
         out = { 0x41, 0xB0, 0x01, 0x0F, 0x1F, 0x44, 0x00, 0x00 }; // mov r8b,1; 5-byte nop
         return true;
     }
+    if (eq({ 0x41, 0xB1, 0x01, 0x90, 0x90, 0x90, 0x90, 0x90 })) {
+        out = { 0x41, 0xB1, 0x01, 0x0F, 0x1F, 0x44, 0x00, 0x00 }; // mov r9b,1; 5-byte nop
+        return true;
+    }
     if (eq({ 0x38, 0xC9, 0x90, 0x90, 0x90 })) {
         out = { 0x39, 0xC9, 0x0F, 0x1F, 0x00 }; // cmp ecx,ecx; 3-byte nop
         return true;
     }
+    if (eq({ 0x38, 0xC0, 0x90, 0x90, 0x90 })) {
+        out = { 0x39, 0xC0, 0x0F, 0x1F, 0x00 }; // cmp eax,eax; 3-byte nop
+        return true;
+    }
     if (eq({ 0x90, 0x90 })) { out = { 0x66, 0x90 }; return true; }
     if (eq({ 0x90, 0x90, 0x90 })) { out = { 0x0F, 0x1F, 0x00 }; return true; }
+    if (eq({ 0x90, 0x90, 0x90, 0x90 })) {
+        out = { 0x0F, 0x1F, 0x40, 0x00 }; // 4-byte nop
+        return true;
+    }
     if (eq({ 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 })) {
         out = { 0x0F, 0x1F, 0x44, 0x00, 0x00, 0x90 }; // 5-byte nop + nop
         return true;
     }
     if (eq({ 0xEB })) {
-        // Original site is a short conditional branch (74/75) that was forced.
-        // NOP the jump and its skipped trap bytes so execution falls through to
-        // the same target without the recognizable EB opcode.
-        if (origAvail < 2 || (orig[0] != 0x74 && orig[0] != 0x75)) return false;
-        size_t len = 2 + (size_t)orig[1];
-        if (len > origAvail) return false;
-        out.assign(len, 0x90);
+        // Original site is a short conditional branch (70..7F) that is forced.
+        // Keep the raw EB encoding: NOP-filling the skipped block broke control
+        // flow on c1f9d027 because several guards target overlapping byte ranges.
+        if (origAvail < 2 || orig[0] < 0x70 || orig[0] > 0x7F) return false;
+        out = { 0xEB };
         return true;
     }
     return false;
@@ -257,9 +275,7 @@ bool RemapAndPatch(DWORD pid, HANDLE h, bool quiet) {
     uint64_t sb = dll + (bf.VirtualAddress & ~0xFFFULL);
     size_t ss = (size_t)AlignUp(bf.Misc.VirtualSize, 0x1000);
     if (!ss) { printf("[-] .byfron section not found\n"); return false; }
-    MEMORY_BASIC_INFORMATION mbi{};
-    VirtualQueryEx(h, (void*)sb, &mbi, sizeof(mbi));
-    if (mbi.Type == MEM_PRIVATE) {
+    if (!IsFileBackedView(h, sb)) {
         if (!quiet) printf("[*] .byfron already remapped (patched)\n");
         return true;
     }
@@ -552,11 +568,7 @@ DWORD EnsureExecutor(DWORD requestedPid, uint64_t placeId, bool allowRelaunch, b
             for (int i = 0; i < nt->FileHeader.NumberOfSections; i++)
                 if (memcmp(sec[i].Name, ".byfron", 7) == 0) bf = sec[i];
             uint64_t sb = dllBase + (bf.VirtualAddress & ~0xFFFULL);
-            MEMORY_BASIC_INFORMATION mbi{};
-            if (sb) {
-                VirtualQueryEx(h, (void*)sb, &mbi, sizeof(mbi));
-                remapped = (mbi.Type == MEM_PRIVATE);
-            }
+            if (sb) remapped = !IsFileBackedView(h, sb);
         }
     }
 

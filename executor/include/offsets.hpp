@@ -1,6 +1,6 @@
-//  version-43c2aca1168645f1
+//  version-c1f9d027352b4852
 //  dumped by rbx-offset-dumper
-//  dumped in 14.670s
+//  dumped in 7.983s
 
 #pragma once
 #include <cstdint>
@@ -31,13 +31,13 @@ struct lua_State;
 
 namespace Offsets
 {
-    const uintptr_t OpcodeLookupTable = REBASE(0x77E8940);
+    const uintptr_t OpcodeLookupTable = REBASE(0x77E8950);
 
     // F9 developer console print: void Print(int type, const char* fmt, ...)
-    const uintptr_t Print = REBASE(0x1DA7620);
+    const uintptr_t Print = REBASE(0x1DA7660);
     const uintptr_t Printf = Print;
     // Luau print() builtin
-    const uintptr_t PrintLua = REBASE(0x2511980);
+    const uintptr_t PrintLua = REBASE(0x25119C0);
 
     namespace Luau
     {
@@ -45,18 +45,18 @@ namespace Offsets
         const uintptr_t LuaDummy = REBASE(0x6C1B170);
         const uintptr_t LuaO_NilObject = Offsets::Luau::LuaNil;
         const uintptr_t LuaH_DummyNode = Offsets::Luau::LuaDummy;
-        const uintptr_t LuauExecute = REBASE(0x24F78A0);
-        const uintptr_t LuaDThrow = REBASE(0x24C71D0);
-        const uintptr_t LuaVMLoad = REBASE(0x200D170);
-        const uintptr_t LuaRef = REBASE(0x24C5B20);
-        const uintptr_t luaB_print = REBASE(0x2511980);
-        const uintptr_t lua_newstate = REBASE(0x24CF560);
-        const uintptr_t lua_resume = REBASE(0x2546DB0);
-        const uintptr_t lua_createtable = REBASE(0x1542EA0);
-        const uintptr_t lua_error = REBASE(0x24C53D0);
-        const uintptr_t luaL_argerrorL = REBASE(0x24CFA20);
-        const uintptr_t luaL_error = REBASE(0x24D0A40);
-        const uintptr_t luaL_tolstring = REBASE(0x24DBCE0);
+        const uintptr_t LuauExecute = REBASE(0x24F78E0);
+        const uintptr_t LuaDThrow = REBASE(0x0);  // NOT DETECTED
+        const uintptr_t LuaVMLoad = REBASE(0x200D1B0);
+        const uintptr_t LuaRef = REBASE(0x0);  // NOT DETECTED
+        const uintptr_t luaB_print = REBASE(0x25119C0);
+        const uintptr_t lua_newstate = REBASE(0x0);  // NOT DETECTED
+        const uintptr_t lua_resume = REBASE(0x0);  // NOT DETECTED
+        const uintptr_t lua_createtable = REBASE(0x0);  // NOT DETECTED
+        const uintptr_t lua_error = REBASE(0x24C5410);
+        const uintptr_t luaL_argerrorL = REBASE(0x0);  // NOT DETECTED
+        const uintptr_t luaL_error = REBASE(0x24D0A80);
+        const uintptr_t luaL_tolstring = REBASE(0x0);  // NOT DETECTED
         constexpr int   OpcodeMultiplierValue = 227;
         inline int      OpcodeMultiplier = OpcodeMultiplierValue;
         const uintptr_t CIProtoFlag = 0x0;
@@ -64,42 +64,42 @@ namespace Offsets
 
     namespace Task
     {
-        const uintptr_t defer = REBASE(0x21ABE60);
-        const uintptr_t spawn = REBASE(0x21AC340);
+        const uintptr_t defer = REBASE(0x0);  // NOT DETECTED
+        const uintptr_t spawn = REBASE(0x0);  // NOT DETECTED
         const uintptr_t delay = REBASE(0x0);  // NOT DETECTED
-        const uintptr_t wait = REBASE(0x21ACB50);
-        const uintptr_t cancel = REBASE(0x21ACDE0);
+        const uintptr_t wait = REBASE(0x0);  // NOT DETECTED
+        const uintptr_t cancel = REBASE(0x0);  // NOT DETECTED
     }
 
     namespace Miscellaneous
     {
-        const uintptr_t FakeDatamodelPOINTER = REBASE(0x940D250);
+        const uintptr_t FakeDatamodelPOINTER = REBASE(0x940D350);
         const uintptr_t DataModel = 0x1F8;
         const uintptr_t ScriptContext = 0x440;
-        const uintptr_t GetScriptContext = REBASE(0xF60460);
-        const uintptr_t GetLuaStateForInstance = REBASE(0x2018BA0);
+        const uintptr_t GetScriptContext = REBASE(0x0);  // NOT DETECTED
+        const uintptr_t GetLuaStateForInstance = REBASE(0x0);  // NOT DETECTED
         const uintptr_t Children = 0x70;
         const uintptr_t Parent = 0x60;
         const uintptr_t GameLoaded = 0x5E8;
         const uintptr_t IsLoaded = 0x480;
-        const uintptr_t ScriptContextVTables[3] = { REBASE(0x7566088), 0, 0 };
+        const uintptr_t ScriptContextVTables[3] = { REBASE(0x7566098), 0, 0 };
     }
 
     namespace Instances
     {
-        const uintptr_t PushInstance = REBASE(0x1FFD560);
-        const uintptr_t PushInstanceObject = REBASE(0x1FFD5F0);
+        const uintptr_t PushInstance = REBASE(0x0);  // NOT DETECTED
+        const uintptr_t PushInstanceObject = REBASE(0x0);  // NOT DETECTED
     }
 
     namespace Memory
     {
-        const uintptr_t SizeOfClass = REBASE(0x8729C20);
-        const uintptr_t ClassForSize = REBASE(0x8729CC0);
+        const uintptr_t SizeOfClass = REBASE(0x8729C80);
+        const uintptr_t ClassForSize = REBASE(0x8729D20);
     }
 
     namespace TaskScheduler
     {
-        const uintptr_t Pointer = REBASE(0x939D8E8);
+        const uintptr_t Pointer = REBASE(0x939D9E8);
         const uintptr_t FrameTimeSlot = 0xB0;
         const uintptr_t JobStart = 0xC8;
         const uintptr_t JobEnd = 0xD0;
@@ -110,9 +110,9 @@ namespace Offsets
 
     namespace Identity
     {
-        const uintptr_t IdentityPointer = REBASE(0x8A92608);
+        const uintptr_t IdentityPointer = REBASE(0x8A92708);
         const uintptr_t GetTlsPointer = REBASE(0x8840);
-        const uintptr_t GetCapabilities = REBASE(0x1DECA30);
+        const uintptr_t GetCapabilities = REBASE(0x1DECA70);
         const uintptr_t TlsIdentity = 0x0;
         const uintptr_t TlsCapabilities = 0x20;
         const uintptr_t TlsRecompute = 0x30;
@@ -139,7 +139,7 @@ namespace Offsets
 
     namespace FastFlags
     {
-        const uintptr_t Registry = REBASE(0x8B039D8);
+        const uintptr_t Registry = REBASE(0x8B03AD8);
         const uintptr_t RegistryEnd = 0x8;
         const uintptr_t RegistryBuckets = 0x18;
         const uintptr_t RegistryMask = 0x30;
@@ -166,8 +166,8 @@ namespace Offsets
     {
         const uintptr_t ClassDescriptor = 0x18;
         const uintptr_t ClassName = 0x8;
-        const uintptr_t GetProperty = REBASE(0x1DEADA0);
-        const uintptr_t GetPropertyData = REBASE(0x1DEDF40);
+        const uintptr_t GetProperty = REBASE(0x0);  // NOT DETECTED
+        const uintptr_t GetPropertyData = REBASE(0x0);  // NOT DETECTED
         const uintptr_t PropertyName = 0x8;
         const uintptr_t PropertyTypeInfo = 0x70;
         const uintptr_t PropertyGetSet = 0xB8;
@@ -205,7 +205,7 @@ namespace Offsets
 
     namespace Callbacks
     {
-        const uintptr_t Assign = REBASE(0x1FEE0E0);
+        const uintptr_t Assign = REBASE(0x0);  // NOT DETECTED
         const uintptr_t DescriptorMemberOffset = 0x88;
         const uintptr_t DescriptorMemberFunction = 0x90;
         const uintptr_t Target = 0x18;
@@ -240,21 +240,21 @@ namespace Offsets
 
     namespace Signals
     {
-        const uintptr_t FireTouchInterest = REBASE(0x155F470);
-        const uintptr_t DisconnectConnect = REBASE(0x1FD8100);
-        const uintptr_t IterBegin = REBASE(0x4FA74F0);
-        const uintptr_t IterEnd = REBASE(0x4FA7570);
-        const uintptr_t Connect = REBASE(0x4FA7120);
-        const uintptr_t BodyInit = REBASE(0x4FA8030);
-        const uintptr_t ConnectionRelease = REBASE(0x4FA6E80);
+        const uintptr_t FireTouchInterest = REBASE(0x155F4B0);
+        const uintptr_t DisconnectConnect = REBASE(0x0);  // NOT DETECTED
+        const uintptr_t IterBegin = REBASE(0x4FA7AE0);
+        const uintptr_t IterEnd = REBASE(0x4FA7B60);
+        const uintptr_t Connect = REBASE(0x4FA7710);
+        const uintptr_t BodyInit = REBASE(0x0);  // NOT DETECTED
+        const uintptr_t ConnectionRelease = REBASE(0x4FA7470);
         const uintptr_t ConnectionHead = 0x8;
         const uintptr_t GuardMask = 0x10;
         const uintptr_t IterGuard = 0x14;
         const uintptr_t Weaks = 0x4;
         const uintptr_t IteratorCurrent = 0x8;
-        const uintptr_t SlotVtableLua = REBASE(0x7564F10);
-        const uintptr_t SlotVtableLuaProtected = REBASE(0x7564EE0);
-        const uintptr_t SlotVtableWait = REBASE(0x7564CB0);
+        const uintptr_t SlotVtableLua = REBASE(0x7564F20);
+        const uintptr_t SlotVtableLuaProtected = REBASE(0x7564EF0);
+        const uintptr_t SlotVtableWait = REBASE(0x7564CC0);
     }
 
     namespace ThreadRef
@@ -302,24 +302,24 @@ namespace Offsets
         const uintptr_t SourcePublishSlot = 0x18;
         const uintptr_t CallbackAsynchronous = 0x80;
         const uintptr_t CallbackStorage = 0x88;
-        const uintptr_t LuaAsyncVtable = REBASE(0x7565058);
-        const uintptr_t LuaSyncVtable = REBASE(0x75650F0);
+        const uintptr_t LuaAsyncVtable = REBASE(0x7565068);
+        const uintptr_t LuaSyncVtable = REBASE(0x7565100);
         const uintptr_t FunctionManager = 0x18;
         const uintptr_t AsyncWrapperFunction = 0x10;
-        const uintptr_t SignalDisconnect = REBASE(0x4FA6930);
-        const uintptr_t InsertSignalNode = REBASE(0x4FA7120);
-        const uintptr_t ReleaseSignalNode = REBASE(0x4FA6E80);
-        const uintptr_t SignalTagStorage = REBASE(0x9388730);
-        const uintptr_t LockSignal = REBASE(0x394CDC0);
-        const uintptr_t UnlockSignal = REBASE(0x394CE30);
+        const uintptr_t SignalDisconnect = REBASE(0x0);  // NOT DETECTED
+        const uintptr_t InsertSignalNode = REBASE(0x4FA7710);
+        const uintptr_t ReleaseSignalNode = REBASE(0x4FA7470);
+        const uintptr_t SignalTagStorage = REBASE(0x9388830);
+        const uintptr_t LockSignal = REBASE(0x0);  // NOT DETECTED
+        const uintptr_t UnlockSignal = REBASE(0x0);  // NOT DETECTED
         const uintptr_t ModuleGlobalState = 0x130;
         const uintptr_t ModuleState = 0x138;
         const uintptr_t ModuleSharedStates = 0x160;
         const uintptr_t ScriptContextModules = 0xC0;
         const uintptr_t ParentLocked = 0x94;
         const uintptr_t ParentLockedMask = 0x1;
-        const uintptr_t ReadVariant = REBASE(0x1F67170);
-        const uintptr_t PushVariant = REBASE(0x1F6EA90);
+        const uintptr_t ReadVariant = REBASE(0x0);  // NOT DETECTED
+        const uintptr_t PushVariant = REBASE(0x0);  // NOT DETECTED
         const uintptr_t VariantOperations = 0x8;
         const uintptr_t VariantData = 0x10;
         const uintptr_t VariantDestroySlot = 0x10;
@@ -333,11 +333,11 @@ namespace Offsets
         const uintptr_t PoolStride = 0x320;
         const uintptr_t Guard = 0x178;
         const uintptr_t QueueOffset = 0xF10;
-        const uintptr_t CreateThreadRef = REBASE(0x1FCE210);
-        const uintptr_t LockThreadRef = REBASE(0xB44EA0);
-        const uintptr_t DestroyThreadRef = REBASE(0x1FCE710);
-        const uintptr_t QueueParallel = REBASE(0x20F0E40);
-        const uintptr_t GetVm = REBASE(0x2018BA0);
+        const uintptr_t CreateThreadRef = REBASE(0x1FCE250);
+        const uintptr_t LockThreadRef = REBASE(0xB44EE0);
+        const uintptr_t DestroyThreadRef = REBASE(0x1FCE750);
+        const uintptr_t QueueParallel = REBASE(0x20F0E80);
+        const uintptr_t GetVm = REBASE(0x0);  // NOT DETECTED
     }
 
     namespace Scripts
@@ -347,7 +347,7 @@ namespace Offsets
         const uintptr_t ModuleScriptByteCode = 0x120;
         const uintptr_t LocalScriptProtectedString = 0x170;
         const uintptr_t ModuleScriptProtectedString = 0x118;
-        const uintptr_t GetHash = REBASE(0x201FDE0);
+        const uintptr_t GetHash = REBASE(0x0);  // NOT DETECTED
     }
 
     namespace BytecodeOffset
@@ -373,23 +373,23 @@ namespace Offsets
 
     namespace Flags
     {
-        const uintptr_t FireMouseClick = REBASE(0x4730310);
-        const uintptr_t FireRightMouseClick = REBASE(0x47304B0);
+        const uintptr_t FireMouseClick = REBASE(0x47306E0);
+        const uintptr_t FireRightMouseClick = REBASE(0x4730880);
         const uintptr_t FireProximityPrompt = REBASE(0x0);  // NOT DETECTED
-        const uintptr_t FireMouseHoverEnter = REBASE(0x4731880);
-        const uintptr_t FireMouseHoverLeave = REBASE(0x4731A20);
+        const uintptr_t FireMouseHoverEnter = REBASE(0x4731C50);
+        const uintptr_t FireMouseHoverLeave = REBASE(0x4731DF0);
     }
 
     namespace Raknet
     {
         inline std::vector<uint8_t> Bytes(size_t n, std::initializer_list<uint8_t> b) { return std::vector<uint8_t>(b.begin(), b.begin() + (n < b.size() ? n : b.size())); }
-        const uintptr_t PeTimeStamp           = 0x1B3F138A;
-        const uintptr_t SendRaw = REBASE(0x3230BB0);
-        const uintptr_t SendStream = REBASE(0x3230E80);
-        const uintptr_t SendShared = REBASE(0x32310F0);
-        const uintptr_t ReceivePop = REBASE(0x3231330);
-        const uintptr_t SerializePing = REBASE(0x4E326F0);
-        const uintptr_t UseRbxTransportClient = REBASE(0x86F2500);
+        const uintptr_t PeTimeStamp           = 0x440639B9;
+        const uintptr_t SendRaw = REBASE(0x3230F80);
+        const uintptr_t SendStream = REBASE(0x3231250);
+        const uintptr_t SendShared = REBASE(0x32314C0);
+        const uintptr_t ReceivePop = REBASE(0x3231700);
+        const uintptr_t SerializePing = REBASE(0x4E32CE0);
+        const uintptr_t UseRbxTransportClient = REBASE(0x86F2598);
         const uintptr_t TransportRegistration = 0;  // NOT DETECTED
         const uintptr_t AbstractStreamData = 0x8;
         const uintptr_t AbstractStreamSize = 0x10;
@@ -405,17 +405,17 @@ namespace Offsets
 
     namespace Guards
     {
-        const uintptr_t FreeBlockFault = REBASE(0x254CBD2);
+        const uintptr_t FreeBlockFault = REBASE(0x254CC12);
         const uintptr_t FreeBlockFrame = 0x38;
-        const uintptr_t VmDefaultCaseA = REBASE(0x2510EFF);
-        const uintptr_t VmDefaultCaseB = REBASE(0x250422B);
+        const uintptr_t VmDefaultCaseA = REBASE(0x2510F3F);
+        const uintptr_t VmDefaultCaseB = REBASE(0x250426B);
         const uint8_t   VmStateRegA    = 12;
         const uint8_t   VmPcRegA       = 15;
         const uint8_t   VmStateRegB    = 12;
         const uint8_t   VmPcRegB       = 15;
-        const uintptr_t ResumeSite = REBASE(0x20EB89B);
-        const uintptr_t ResumeSkip = REBASE(0x20EB93D);
-        const uintptr_t ResumeContinue = REBASE(0x20EB8A2);
+        const uintptr_t ResumeSite = REBASE(0x20EB8DB);
+        const uintptr_t ResumeSkip = REBASE(0x20EB97D);
+        const uintptr_t ResumeContinue = REBASE(0x20EB8E2);
         const size_t    ResumeCmpSize  = 7;
         const std::vector<uint8_t> VmDefaultCaseBytes = { 0xB9, 0x25, 0x00, 0x00, 0x00, 0xCD, 0x29 };
         const std::vector<uint8_t> ResumeCheckBytes   = { 0x80, 0xB8, 0xA0, 0x00, 0x00, 0x00, 0x00, 0x0F, 0x85 };

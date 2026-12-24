@@ -1,8 +1,9 @@
 # bewst.me executor workspace (rbx-stuff)
 
-Working projects for Roblox Windows 0.751.0.7511594
-(`version-43c2aca1168645f1`) with a captured dump/profile for the newer
-0.751.0.7511602 (`version-c1f9d027352b4852`) build:
+Working projects for Roblox Windows 0.751.0.7511602
+(`version-c1f9d027352b4852`), the active pinned profile. The previous
+0.751.0.7511594 (`version-43c2aca1168645f1`) profile is retired and kept only
+as a reference dump under `offset-dumper/out/`:
 
 * [`executor/`](executor/README.md) - **bewst.me** external injector, injected
   runtime DLL, CLI (`rbx-exec.exe`), C# WinForms + WebView2 liquid-glass GUI
@@ -24,10 +25,13 @@ Working projects for Roblox Windows 0.751.0.7511594
   (`violation-reader.exe`) that verifies `.byfron` private remapping and the
   patch table, suspicious modules/threads, new crash dumps, and Player-log
   `Blocked DLL` detections.
-* [`offset-dumper/out/`](offset-dumper/out) - dumps for both
-  `version-43c2aca1168645f1` and the newer `version-c1f9d027352b4852` (offsets,
-  structs, functions, fvalues, patches, decrypted images, and generated
-  `executor_profile.hpp`; see `version-c1f9d027352b4852/CHANGES.md`).
+* [`offset-dumper/out/`](offset-dumper/out) - dumps for the active
+  `version-c1f9d027352b4852` build and the retired
+  `version-43c2aca1168645f1` reference (offsets, structs, functions, fvalues,
+  patches, decrypted images, and generated `executor_profile.hpp`; the dumper
+  discovers runtime offsets, helpers and Hyperion patch sites structurally
+  instead of using a static wildcard-signature table; see
+  `version-c1f9d027352b4852/CHANGES.md`).
 
 Build everything (profile sync, CLI, runtime DLL, GUI, violation-reader) and
 install the folder layout:
@@ -87,12 +91,13 @@ Or from the CLI:
 longer forces Natural Disaster Survival (`189707`). Pass `--place <id>` to
 launch directly into a specific experience.
 
-Validation on the default `version-43c2aca1168645f1` profile: Myriad Standards
-141/141, Myriad Vulnerabilities 158/158 secured (0 vulnerable, 0 ambiguous),
-UNC 83/83, sUNC 84/84, camera attached, `identifyexecutor()` returns
-`bewst.me`, Luamor Compatibility Tester all pass (including protected script
-`callback`), FlowAuth Arbix Hub UI loads in place `537413528`, violation-reader
-injected check clean (0 violations/warnings, exit 0), reader self-test still
-detects all 6 simulated violation classes (exit 1), and repeated game swaps
-(3 teleports + shutdown/rejoin with active Heartbeat/task callbacks) stay
-attached without crashing.
+The active `version-c1f9d027352b4852` profile injects cleanly with all 221
+Hyperion patch sites applied (stealth encodings for every site), the runtime
+pipe reaches ready state, `identifyexecutor()` returns `bewst.me`, and the Lua
+environment can create/destroy Instances. The previous
+`version-43c2aca1168645f1` validation snapshot (Myriad Standards 141/141, Myriad
+Vulnerabilities 158/158 secured, UNC 83/83, sUNC 84/84, camera attached,
+Luamor Compatibility Tester all pass, FlowAuth Arbix Hub UI in place
+`537413528`, violation-reader injected check clean and self-test 6/6) is kept
+in git history for the retired build; re-run the bundled Script Hub suites and
+violation-reader against the active c1 client after deployment.
